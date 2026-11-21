@@ -10,14 +10,15 @@
 import warp as wp
 
 from ...geometry import Gaussian, GeoType, raycast
+from ...geometry.types import _OptixWorld
 from . import raytrace
 from .types import MeshData
 
 
 def create_closest_hit(config, shapes):
-    from ...geometry.optix import ray_interval, wo, world_offset  # noqa: PLC0415
+    from ...geometry.optix import ray_interval, wo  # noqa: PLC0415
 
-    grid, extent, world_count = shapes.grid, shapes.extent, shapes.world_count
+    world_count = shapes.world_count
     planes_per_world = shapes.world_planes.shape[1]
 
     @wp.func
@@ -52,6 +53,7 @@ def create_closest_hit(config, shapes):
         bvh_shapes_size: wp.int32,
         bvh_shapes_id: wp.uint64,
         bvh_shapes_group_roots: wp.array[wp.int32],
+        optix_worlds: wp.array[_OptixWorld],
         world_index: wp.int32,
         shape_enabled: wp.array[wp.uint32],
         shape_types: wp.array[wp.int32],
@@ -76,9 +78,11 @@ def create_closest_hit(config, shapes):
         # Unrolled: dynamic traversal loops miscompile with warp-optix 0.3.0.
         for i in range(wp.static(2 if config.enable_global_world and shapes.has_global_instances else 1)):
             world = wp.where(i == 1, wp.static(world_count), world_index)
-            interval = ray_interval(origin, direction, wp.static(extent), hit.distance)
+            cell = optix_worlds[world]
+            local_origin = origin - cell.center
+            interval = ray_interval(local_origin, direction, cell.extent, hit.distance)
             if wp.static(shapes.has_instances) and interval[1] >= interval[0]:
-                packed_origin = origin + world_offset(world, wp.static(grid), wp.static(extent))
+                packed_origin = local_origin + cell.offset
                 flags = wp.uint32(0)
                 if wp.static(config.enable_backface_culling):
                     flags = wp.uint32(wp.static(int(wo.RayFlags.CULL_BACK_FACING_TRIANGLES)))
@@ -131,9 +135,9 @@ def create_closest_hit(config, shapes):
 
 
 def create_first_hit(config, shapes):
-    from ...geometry.optix import ray_interval, wo, world_offset  # noqa: PLC0415
+    from ...geometry.optix import ray_interval, wo  # noqa: PLC0415
 
-    grid, extent, world_count = shapes.grid, shapes.extent, shapes.world_count
+    world_count = shapes.world_count
     planes_per_world = shapes.world_planes.shape[1]
 
     @wp.func
@@ -160,6 +164,7 @@ def create_first_hit(config, shapes):
         bvh_shapes_size: wp.int32,
         bvh_shapes_id: wp.uint64,
         bvh_shapes_group_roots: wp.array[wp.int32],
+        optix_worlds: wp.array[_OptixWorld],
         world_index: wp.int32,
         shape_enabled: wp.array[wp.uint32],
         shape_types: wp.array[wp.int32],
@@ -184,9 +189,11 @@ def create_first_hit(config, shapes):
         # Unrolled: dynamic traversal loops miscompile with warp-optix 0.3.0.
         for i in range(wp.static(2 if config.enable_global_world and shapes.has_global_instances else 1)):
             world = wp.where(i == 1, wp.static(world_count), world_index)
-            interval = ray_interval(origin, direction, wp.static(extent), max_dist)
+            cell = optix_worlds[world]
+            local_origin = origin - cell.center
+            interval = ray_interval(local_origin, direction, cell.extent, max_dist)
             if wp.static(shapes.has_instances) and interval[1] >= interval[0]:
-                packed_origin = origin + world_offset(world, wp.static(grid), wp.static(extent))
+                packed_origin = local_origin + cell.offset
                 if wo.accel_query_ray_anyhit(bvh_shapes_id, packed_origin, direction, interval[1], interval[0], 255):
                     return True
         return False

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import warp as wp
 
 from ...geometry import Gaussian, GeoType
+from ...geometry.types import _OptixWorld
 from ...utils.color import ColorSpace, color_srgb_to_linear, linear_to_srgb_wp, srgb_to_linear_wp
 from . import lighting, raytrace, textures, tiling
 from .types import AntiAliasing, ClearData, MeshData, RenderConfig, RenderOrder, TextureData, WorldRenderFlag
@@ -143,6 +144,7 @@ def create_kernel(
         bvh_shapes_size: wp.int32,
         bvh_shapes_id: wp.uint64,
         bvh_shapes_group_roots: wp.array[wp.int32],
+        optix_worlds: wp.array[_OptixWorld],
         shape_enabled: wp.array[wp.uint32],
         shape_types: wp.array[wp.int32],
         shape_sizes: wp.array[wp.vec3f],
@@ -175,6 +177,7 @@ def create_kernel(
             bvh_shapes_size,
             bvh_shapes_id,
             bvh_shapes_group_roots,
+            optix_worlds,
             bvh_particles_size,
             bvh_particles_id,
             bvh_particles_group_roots,
@@ -217,6 +220,7 @@ def create_kernel(
         bvh_shapes_size: wp.int32,
         bvh_shapes_id: wp.uint64,
         bvh_shapes_group_roots: wp.array[wp.int32],
+        optix_worlds: wp.array[_OptixWorld],
         shape_enabled: wp.array[wp.uint32],
         shape_types: wp.array[wp.int32],
         shape_sizes: wp.array[wp.vec3f],
@@ -326,6 +330,7 @@ def create_kernel(
                     bvh_shapes_size,
                     bvh_shapes_id,
                     bvh_shapes_group_roots,
+                    optix_worlds,
                     bvh_particles_size,
                     bvh_particles_id,
                     bvh_particles_group_roots,
@@ -364,6 +369,7 @@ def create_kernel(
         bvh_shapes_size: wp.int32,
         bvh_shapes_id: wp.uint64,
         bvh_shapes_group_roots: wp.array[wp.int32],
+        optix_worlds: wp.array[_OptixWorld],
         shape_enabled: wp.array[wp.uint32],
         shape_types: wp.array[wp.int32],
         shape_sizes: wp.array[wp.vec3f],
@@ -413,6 +419,7 @@ def create_kernel(
             bvh_shapes_size,
             bvh_shapes_id,
             bvh_shapes_group_roots,
+            optix_worlds,
             shape_enabled,
             shape_types,
             shape_sizes,
@@ -454,6 +461,7 @@ def create_kernel(
             bvh_shapes_size,
             bvh_shapes_id,
             bvh_shapes_group_roots,
+            optix_worlds,
             shape_enabled,
             shape_types,
             shape_sizes,
@@ -503,6 +511,7 @@ def create_kernel(
         bvh_shapes_size: wp.int32,
         bvh_shapes_id: wp.uint64,
         bvh_shapes_group_roots: wp.array[wp.int32],
+        optix_worlds: wp.array[_OptixWorld],
         # Shapes
         shape_enabled: wp.array[wp.uint32],
         shape_types: wp.array[wp.int32],
@@ -615,6 +624,7 @@ def create_kernel(
                 bvh_shapes_size,
                 bvh_shapes_id,
                 bvh_shapes_group_roots,
+                optix_worlds,
                 shape_enabled,
                 shape_types,
                 shape_sizes,
@@ -718,6 +728,7 @@ def create_kernel(
                     bvh_shapes_size,
                     bvh_shapes_id,
                     bvh_shapes_group_roots,
+                    optix_worlds,
                     shape_enabled,
                     shape_types,
                     shape_sizes,
@@ -842,6 +853,7 @@ def create_kernel(
                     bvh_shapes_size,
                     bvh_shapes_id,
                     bvh_shapes_group_roots,
+                    optix_worlds,
                     shape_enabled,
                     shape_types,
                     shape_sizes,
@@ -903,6 +915,7 @@ def create_kernel(
                             bvh_shapes_size,
                             bvh_shapes_id,
                             bvh_shapes_group_roots,
+                            optix_worlds,
                             shape_enabled,
                             shape_types,
                             shape_sizes,

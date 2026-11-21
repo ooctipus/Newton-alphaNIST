@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import warp as wp
 
 from ...core import MAXVAL
+from ...geometry.types import _OptixWorld
 from . import raytrace
 from .types import RenderConfig
 
@@ -24,6 +25,7 @@ def create_compute_lighting_function(
         bvh_shapes_size: wp.int32,
         bvh_shapes_id: wp.uint64,
         bvh_shapes_group_roots: wp.array[wp.int32],
+        optix_worlds: wp.array[_OptixWorld],
         bvh_particles_size: wp.int32,
         bvh_particles_id: wp.uint64,
         bvh_particles_group_roots: wp.array[wp.int32],
@@ -91,6 +93,7 @@ def create_compute_lighting_function(
                 bvh_shapes_size,
                 bvh_shapes_id,
                 bvh_shapes_group_roots,
+                optix_worlds,
                 bvh_particles_size,
                 bvh_particles_id,
                 bvh_particles_group_roots,

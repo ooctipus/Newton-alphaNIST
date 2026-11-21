@@ -1638,6 +1638,63 @@ class TestSensorCamera(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "views_per_row"):
             SensorCamera.Utils.flatten_color_image_to_rgba(color, views_per_row=0)
 
+    @requires("warp_optix")
+    @unittest.skipUnless(wp.is_cuda_available(), "requires CUDA")
+    def test_optix_translated_world_contact_shadows(self):
+        """Preserve millimeter-scale shadows in widely translated packed worlds."""
+        device = "cuda:0"
+        builder = newton.ModelBuilder(up_axis=newton.Axis.Z)
+        board = newton.Mesh.create_box(0.1, 0.1, 0.0013, compute_inertia=False)
+        post = newton.Mesh.create_box(0.002, 0.002, 0.0033, compute_inertia=False)
+        rotation = wp.quat_from_axis_angle(wp.normalize(wp.vec3(0.3, 0.7, 0.2)), 0.37)
+        board_ids = []
+        camera_poses = []
+        for world in range(4096):
+            builder.begin_world()
+            builder.add_body()
+            if world in (0, 4095):
+                x = -63.0 if world == 0 else 63.0
+                pose = wp.transform(wp.vec3(x, 0.0, 0.0124), rotation)
+                board_ids.append(builder.add_shape_mesh(-1, mesh=board, xform=pose))
+                builder.add_shape_mesh(
+                    -1,
+                    mesh=post,
+                    xform=pose * wp.transform(wp.vec3(0.0, 0.0, 0.0049), wp.quat_identity()),
+                )
+                camera_poses.append(pose * wp.transform(wp.vec3(0.0, 0.0, 0.2), wp.quat_identity()))
+            builder.end_world()
+        # A large shared floor must not enlarge the cells of the small local worlds.
+        builder.add_shape_box(
+            -1, hx=50.0, hy=50.0, hz=0.01, xform=wp.transform(wp.vec3(0.0, 0.0, -0.2), wp.quat_identity())
+        )
+        model = builder.finalize(device=device)
+        state = model.state()
+        rays = self._rays(128, 128, device=device)
+        poses = wp.array(camera_poses, dtype=wp.transform, device=device)
+        worlds = wp.array([0, 4095], dtype=wp.int32, device=device)
+        images = []
+        board_mask = None
+        for backend, shadows in (("warp", False), ("warp", True), ("optix", True)):
+            if backend == "optix":
+                model.bvh_build_shapes(state, backend="optix")
+            camera = SensorCamera(
+                model,
+                backend=backend,
+                default_render_config=SensorCamera.RenderConfig(enable_shadows=shadows),
+            )
+            camera.create_default_light(enable_shadows=shadows)
+            color = camera.allocate_image_color(2, 128, 128)
+            shape = camera.allocate_image_shape_index(2, 128, 128)
+            camera.update(state, poses, rays, color_image=color, shape_index_image=shape, world_indices=worlds)
+            images.append(self._unpack_rgb(color).astype(np.int16))
+            if board_mask is None:
+                board_mask = shape.numpy() == np.array(board_ids)[:, None, None]
+        unshadowed, reference, actual = images
+        self.assertGreater(np.count_nonzero(board_mask & (np.max(unshadowed - reference, axis=-1) > 20)), 10)
+        # Allow a few boundary pixels to differ across the two triangle traversals.
+        mismatch = board_mask & (np.max(np.abs(actual - reference), axis=-1) > 3)
+        self.assertLess(np.count_nonzero(mismatch), 20)
+
     def _render_gaussian_hdr(self, color_space, positions, opacities, sh_coeffs):
         gaussian = newton.Gaussian(
             positions=np.asarray(positions, dtype=np.float32),
