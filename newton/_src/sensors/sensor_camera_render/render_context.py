@@ -692,6 +692,7 @@ class RenderContext:
                     model.bvh_shape_count_enabled if optix is None else 0,
                     optix.id if optix is not None else (model.bvh_shapes.id if model.bvh_shapes is not None else 0),
                     model.bvh_shapes_group_roots if optix is None else optix.world_planes.flatten(),
+                    optix.worlds if optix is not None else None,
                     # Shapes
                     model._bvh_shape_active_leaves if optix is None else None,
                     self._get_shape_render_type(),  # HFIELD and CONVEX_MESH remapped to MESH

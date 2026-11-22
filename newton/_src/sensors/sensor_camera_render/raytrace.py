@@ -7,6 +7,7 @@ import warp as wp
 
 from ...geometry import Gaussian, GeoType, raycast
 from ...geometry.bvh import BVH_SHAPE_INACTIVE
+from ...geometry.types import _OptixWorld
 from . import gaussians, render_optix
 from .types import MeshData, RenderConfig
 
@@ -106,6 +107,7 @@ def create_closest_hit_function(config: RenderConfig, state: "RenderContext.Rend
         bvh_shapes_size: wp.int32,
         bvh_shapes_id: wp.uint64,
         bvh_shapes_group_roots: wp.array[wp.int32],
+        optix_worlds: wp.array[_OptixWorld],
         world_index: wp.int32,
         shape_enabled: wp.array[wp.uint32],
         shape_types: wp.array[wp.int32],
@@ -306,6 +308,7 @@ def create_closest_hit_function(config: RenderConfig, state: "RenderContext.Rend
         bvh_shapes_size: wp.int32,
         bvh_shapes_id: wp.uint64,
         bvh_shapes_group_roots: wp.array[wp.int32],
+        optix_worlds: wp.array[_OptixWorld],
         bvh_particles_size: wp.int32,
         bvh_particles_id: wp.uint64,
         bvh_particles_group_roots: wp.array[wp.int32],
@@ -342,6 +345,7 @@ def create_closest_hit_function(config: RenderConfig, state: "RenderContext.Rend
             bvh_shapes_size,
             bvh_shapes_id,
             bvh_shapes_group_roots,
+            optix_worlds,
             world_index,
             shape_enabled,
             shape_types,
@@ -386,6 +390,7 @@ def create_closest_hit_depth_only_function(
         bvh_shapes_size: wp.int32,
         bvh_shapes_id: wp.uint64,
         bvh_shapes_group_roots: wp.array[wp.int32],
+        optix_worlds: wp.array[_OptixWorld],
         world_index: wp.int32,
         shape_enabled: wp.array[wp.uint32],
         shape_types: wp.array[wp.int32],
@@ -551,6 +556,7 @@ def create_closest_hit_depth_only_function(
         bvh_shapes_size: wp.int32,
         bvh_shapes_id: wp.uint64,
         bvh_shapes_group_roots: wp.array[wp.int32],
+        optix_worlds: wp.array[_OptixWorld],
         bvh_particles_size: wp.int32,
         bvh_particles_id: wp.uint64,
         bvh_particles_group_roots: wp.array[wp.int32],
@@ -586,6 +592,7 @@ def create_closest_hit_depth_only_function(
             bvh_shapes_size,
             bvh_shapes_id,
             bvh_shapes_group_roots,
+            optix_worlds,
             world_index,
             shape_enabled,
             shape_types,
@@ -626,6 +633,7 @@ def create_first_hit_function(config: RenderConfig, state: "RenderContext.Render
         bvh_shapes_size: wp.int32,
         bvh_shapes_id: wp.uint64,
         bvh_shapes_group_roots: wp.array[wp.int32],
+        optix_worlds: wp.array[_OptixWorld],
         world_index: wp.int32,
         shape_enabled: wp.array[wp.uint32],
         shape_types: wp.array[wp.int32],
@@ -751,6 +759,7 @@ def create_first_hit_function(config: RenderConfig, state: "RenderContext.Render
         bvh_shapes_size: wp.int32,
         bvh_shapes_id: wp.uint64,
         bvh_shapes_group_roots: wp.array[wp.int32],
+        optix_worlds: wp.array[_OptixWorld],
         bvh_particles_size: wp.int32,
         bvh_particles_id: wp.uint64,
         bvh_particles_group_roots: wp.array[wp.int32],
@@ -778,6 +787,7 @@ def create_first_hit_function(config: RenderConfig, state: "RenderContext.Render
             bvh_shapes_size,
             bvh_shapes_id,
             bvh_shapes_group_roots,
+            optix_worlds,
             world_index,
             shape_enabled,
             shape_types,

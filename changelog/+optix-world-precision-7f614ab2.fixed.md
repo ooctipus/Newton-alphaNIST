@@ -1,0 +1,1 @@
+Reduce OptiX shadow acne in translated multi-world scenes by centering packed cells on each world's initial bounds and sizing the global cell independently, while preserving explicit `optix_extent` behavior and the existing shadow bias.
