@@ -1012,6 +1012,7 @@ class SensorCamera:
         albedo_image: wp.array3d[wp.uint32] | None = None,
         hdr_color_image: wp.array3d[wp.vec3f] | None = None,
         world_indices: wp.array[wp.int32] | None = None,
+        pixel_mask: wp.array3d[wp.bool] | None = None,
         clear_data: ClearData | None = None,
         render_config: RenderConfig | None = None,
         sync_deformables: bool = True,
@@ -1063,6 +1064,9 @@ class SensorCamera:
                 ``DISABLE_PRESERVE`` leaves them unchanged). Any other value,
                 including ``-1`` (reserved for future global-world rendering) and
                 indices ``>= model.world_count``, is treated as ``DISABLE_CLEAR``.
+            pixel_mask: Optional per-view pixel visibility, shape ``(view_count, height, width)``.
+                False pixels write clear values without tracing rays. Disabled views retain
+                the behavior selected by ``world_indices``. The mask is read on each graph replay.
             clear_data: Clear values for this call. Defaults to
                 :attr:`default_clear_data`.
             render_config: Render settings for this call. Defaults to
@@ -1123,6 +1127,7 @@ class SensorCamera:
                 camera_transforms=camera_transforms,
                 camera_rays=camera_rays,
                 world_indices=world_indices,
+                pixel_mask=pixel_mask,
                 color_image=color_image,
                 hdr_color_image=hdr_color_image,
                 depth_image=depth_image,
