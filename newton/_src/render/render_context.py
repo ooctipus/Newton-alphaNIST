@@ -445,6 +445,7 @@ class RenderContext:
         camera_transforms: wp.array[wp.transformf],
         camera_rays: wp.array4d[wp.vec3f],
         world_indices: wp.array[wp.int32] | None = None,
+        pixel_mask: wp.array3d[wp.bool] | None = None,
         color_image: wp.array3d[wp.uint32] | None = None,
         hdr_color_image: wp.array3d[wp.vec3f] | None = None,
         depth_image: wp.array3d[wp.float32] | None = None,
@@ -491,6 +492,8 @@ class RenderContext:
                 in ``[0, world_count)``. If ``None``, each view renders its own
                 world (``world_index == view_index``), which requires
                 ``view_count <= world_count``.
+            pixel_mask: Optional boolean visibility with shape ``(view_count, height, width)``.
+                False pixels write clear values without tracing rays.
             color_image: Output RGBA color buffer (packed ``uint32``).
             depth_image: Output depth buffer [m].
             forward_depth_image: Output forward-depth buffer [m].
@@ -570,6 +573,7 @@ class RenderContext:
                 clear_data = RenderContext.DEFAULT_CLEAR_DATA
 
             self._render_state.has_world_indices = world_indices is not None
+            self._render_state.has_pixel_mask = pixel_mask is not None
             self._render_state.render_color = color_image is not None
             self._render_state.render_depth = depth_image is not None
             self._render_state.render_forward_depth = forward_depth_image is not None
@@ -624,6 +628,16 @@ class RenderContext:
                     raise ValueError(f"world_indices dtype must be int32, got {world_indices.dtype}")
                 if world_indices.device != render_device:
                     raise ValueError(f"world_indices device must be {render_device}, got {world_indices.device}")
+
+            if pixel_mask is not None:
+                if not isinstance(pixel_mask, wp.array):
+                    raise TypeError("pixel_mask must be a Warp array")
+                if pixel_mask.shape != expected:
+                    raise ValueError(f"pixel_mask shape must be {expected}, got {tuple(pixel_mask.shape)}")
+                if pixel_mask.dtype != wp.bool:
+                    raise ValueError(f"pixel_mask dtype must be bool, got {pixel_mask.dtype}")
+                if pixel_mask.device != render_device:
+                    raise ValueError(f"pixel_mask device must be {render_device}, got {pixel_mask.device}")
 
             _check_output("color_image", color_image)
             _check_output("depth_image", depth_image)
@@ -702,6 +716,7 @@ class RenderContext:
                     camera_rays,
                     camera_transforms,
                     world_indices,
+                    pixel_mask,
                     int(sample_count),
                     view_ray_bundle,
                     view_pinhole,
