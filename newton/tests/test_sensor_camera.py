@@ -877,6 +877,76 @@ class TestSensorCamera(unittest.TestCase):
         np.testing.assert_allclose(normals[0][height // 2, width // 2], (0.0, 0.0, 1.0), atol=1e-3)
         np.testing.assert_allclose(normals[0], normals[1], atol=1e-3)
 
+    def test_pixel_mask_clears_hidden_pixels_and_updates_during_capture(self) -> None:
+        """Per-view masks preserve visible pixels and read live values on graph replay."""
+        for device in get_test_devices():
+            with self.subTest(device=device):
+                builder = newton.ModelBuilder()
+                for _ in range(2):
+                    builder.add_world(self._sphere_world_builder())
+                model = builder.finalize(device=device)
+                camera = SensorCamera(model)
+                state = model.state()
+                rays = self._rays(8, 6, device=device)
+                transforms = self._identity_transforms(2, device=device)
+                outputs = {
+                    "color_image": camera.allocate_image_color(2, 8, 6),
+                    "depth_image": camera.allocate_image_depth(2, 8, 6),
+                    "forward_depth_image": camera.allocate_image_depth(2, 8, 6),
+                    "shape_index_image": camera.allocate_image_shape_index(2, 8, 6),
+                    "normal_image": camera.allocate_image_normal(2, 8, 6),
+                    "albedo_image": camera.allocate_image_albedo(2, 8, 6),
+                    "hdr_color_image": camera.allocate_image_color_hdr(2, 8, 6),
+                }
+                clear = SensorCamera.ClearData(clear_color=0xFF102030, clear_depth=-2.0, clear_shape_index=123)
+                camera.update(state, transforms, rays, clear_data=clear, **outputs)
+                reference = {name: output.numpy().copy() for name, output in outputs.items()}
+                self.assertGreater(reference["depth_image"][0, 3, 4], 0.0)
+                mask = np.indices((2, 6, 8)).sum(axis=0) % 2 == 0
+                pixel_mask = wp.array(mask, dtype=wp.bool, device=device)
+                worlds = wp.array([0, 1], dtype=wp.int32, device=device)
+                arguments = dict(pixel_mask=pixel_mask, world_indices=worlds, clear_data=clear, **outputs)
+                camera.update(state, transforms, rays, **arguments)
+                graph = None
+                if device.is_cuda:
+                    with wp.ScopedCapture(device=device) as capture:
+                        camera.update(state, transforms, rays, **arguments)
+                    graph = capture.graph
+                for active in (mask, ~mask):
+                    pixel_mask.assign(active)
+                    if graph is None:
+                        camera.update(state, transforms, rays, **arguments)
+                    else:
+                        wp.capture_launch(graph)
+                    for name, output in outputs.items():
+                        actual = output.numpy()
+                        np.testing.assert_array_equal(actual[active], reference[name][active])
+                        value = {
+                            "color_image": clear.clear_color,
+                            "depth_image": clear.clear_depth,
+                            "forward_depth_image": clear.clear_depth,
+                            "shape_index_image": clear.clear_shape_index,
+                            "normal_image": clear.clear_normal,
+                            "albedo_image": clear.clear_albedo,
+                            "hdr_color_image": (0.0, 0.0, 0.0),
+                        }[name]
+                        np.testing.assert_array_equal(actual[~active], np.broadcast_to(value, actual[~active].shape))
+                retained = {name: output.numpy()[1].copy() for name, output in outputs.items()}
+                worlds.assign([0, int(SensorCamera.WorldRenderFlag.DISABLE_PRESERVE)])
+                pixel_mask.zero_()
+                camera.update(state, transforms, rays, **arguments)
+                for name, output in outputs.items():
+                    np.testing.assert_array_equal(output.numpy()[1], retained[name])
+                for shape, dtype in (((2, 6, 7), wp.bool), ((2, 6, 8), wp.int32)):
+                    with self.assertRaisesRegex(ValueError, "pixel_mask"):
+                        camera.update(
+                            state,
+                            transforms,
+                            rays,
+                            pixel_mask=wp.zeros(shape, dtype=dtype, device=device),
+                            depth_image=outputs["depth_image"],
+                        )
+
     def test_update_respects_disable_clear_flag(self) -> None:
         """Verify SensorCamera clears output images for DISABLE_CLEAR worlds."""
         width, height = 16, 12
