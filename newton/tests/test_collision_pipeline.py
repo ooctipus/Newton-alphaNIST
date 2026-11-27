@@ -832,6 +832,7 @@ def test_mesh_sdf_voxel_tolerance_preserves_inner_contact_coverage(test, device)
         deterministic=True,
         rigid_contact_max=128,
         max_triangle_pairs=128,
+        mesh_mesh_block_waves=16,
     )
     contacts = pipeline.contacts()
     pipeline.collide(model.state(), contacts)
