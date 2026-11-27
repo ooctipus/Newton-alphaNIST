@@ -1758,6 +1758,7 @@ class CollisionPipeline:
         model: Model,
         *,
         reduce_contacts: bool = True,
+        mesh_mesh_block_waves: int = 4,
         body_pair_reduction: CollisionPipeline.BodyPairReductionConfig | None = None,
         rigid_contact_max: int | None = None,
         max_triangle_pairs: int | None = None,
@@ -1793,6 +1794,8 @@ class CollisionPipeline:
         Args:
             model: The simulation model.
             reduce_contacts: Whether to reduce contacts for mesh-mesh collisions. Defaults to True.
+            mesh_mesh_block_waves: CUDA block waves for reduced mesh-mesh contacts, relative to four blocks per SM.
+                Must be positive. Larger values can improve scheduling in heavily replicated scenes. Ignored on CPU.
             body_pair_reduction: Reduce contacts per body pair in the narrow
                 phase. ``None`` (default) disables it. See
                 :class:`CollisionPipeline.BodyPairReductionConfig`.
@@ -2439,6 +2442,7 @@ class CollisionPipeline:
                 max_mesh_mesh_pairs=max_mesh_mesh_pairs,
                 max_mesh_plane_pairs=max_mesh_plane_pairs,
                 reduce_contacts=self.reduce_contacts,
+                mesh_mesh_block_waves=mesh_mesh_block_waves,
                 device=device,
                 shape_aabb_lower=shape_aabb_lower,
                 shape_aabb_upper=shape_aabb_upper,
