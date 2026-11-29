@@ -2270,7 +2270,7 @@ class Model:
         With ``backend="optix"``, builds :attr:`optix_shapes` instead, which ``backend="optix"``
         cameras and raycasts trace. It is independent of the shape BVH and is not built by
         :meth:`ModelBuilder.finalize`. Each world's shapes must stay within the cube of half-width
-        ``optix_extent`` about the origin; a refit hides shapes that leave it and sets
+        ``optix_extent`` about its initial bounds' center; a refit hides shapes that leave it and sets
         ``optix_shapes.out_of_cell`` on the device. Building is several times slower than the
         Warp BVH build and refitting is somewhat slower, so build once and refit each frame.
 
@@ -2285,7 +2285,7 @@ class Model:
                 :attr:`optix_shapes` (experimental).
             optix_extent: Half-width [m] of the region each world's shapes may occupy with
                 ``backend="optix"``. Defaults to twice the farthest reach of any non-plane shape
-                from the origin at build time, and at least 1 m. Larger values leave room for
+                from its world's initial bounds' center, and at least 1 m. Larger values leave room for
                 motion but lower precision, since worlds are packed further apart in float32.
 
         Raises:
@@ -2576,7 +2576,10 @@ class Model:
         radii[enabled] = np.linalg.norm(
             np.maximum(np.abs(lowers.numpy() - origins), np.abs(uppers.numpy() - origins)), axis=1
         )
-        variant_reach = 0.0
+        shape_world = self.shape_world.numpy() if shape_count else np.empty(0, dtype=np.int32)
+        worlds = np.where(shape_world < 0, self.world_count, shape_world)
+        world_lowers = np.full((self.world_count + 1, 3), np.inf, dtype=np.float32)
+        world_uppers = np.full_like(world_lowers, -np.inf)
         if self._has_variant_rows:
             # Mesh collision radii are centered at their AABB centers; OptiX cells need radii about
             # the authored shape origins instead. Cover every option before the first selection.
@@ -2591,12 +2594,19 @@ class Model:
             np.maximum.at(radii, rows, variant_radii[options])
             body_origins = state.body_q.numpy()[self.shape_body.numpy()[rows], :3]
             offsets = np.linalg.norm(variant_geometry["shape_transform"].numpy()[options, :3], axis=1)
-            variant_reach = float((np.abs(body_origins).max(axis=1) + offsets + variant_radii[options]).max(initial=0))
+            reach = (offsets + variant_radii[options])[:, None]
+            np.minimum.at(world_lowers, worlds[rows], body_origins - reach)
+            np.maximum.at(world_uppers, worlds[rows], body_origins + reach)
         # Planes are intersected analytically, outside the cells.
         bounded = types[enabled] != GeoType.PLANE
-        reach = np.abs(origins).max(axis=1, initial=0.0) + radii[enabled]
+        reach = radii[enabled[bounded], None]
+        np.minimum.at(world_lowers, worlds[enabled[bounded]], origins[bounded] - reach)
+        np.maximum.at(world_uppers, worlds[enabled[bounded]], origins[bounded] + reach)
+        occupied = np.isfinite(world_lowers[:, 0])
+        world_centers = np.zeros_like(world_lowers)
+        world_centers[occupied] = (world_lowers[occupied] + world_uppers[occupied]) * 0.5
+        reach = (world_uppers[occupied] - world_lowers[occupied]) * 0.5
         enabled = np.sort(enabled)
-        shape_world = self.shape_world.numpy() if shape_count else np.empty(0, dtype=np.int32)
         plane = types[enabled] == GeoType.PLANE
         instance_shapes = enabled[~plane]
         world_plane_shapes = enabled[plane & (shape_world[enabled] >= 0)]
@@ -2625,10 +2635,11 @@ class Model:
             planes=tuple(int(si) for si in enabled[plane & (shape_world[enabled] < 0)]),
             world_planes=wp.array(world_planes, dtype=wp.int32, device=device),
             # Room for shapes to move.
-            extent=extent or max(2.0 * max(float(reach[bounded].max(initial=0.0)), variant_reach), 1.0),
+            extent=extent or max(2.0 * float(reach.max(initial=0.0)), 1.0),
             out_of_cell=wp.zeros(1, dtype=wp.int32, device=device),
             grid=grid,
             world_count=self.world_count,
+            world_centers=wp.array(world_centers, dtype=wp.vec3, device=device),
             has_global_instances=bool(np.any(shape_world[instance_shapes] < 0)),
         )
         optix.compute_optix_shape_instances_launch(self, shapes)

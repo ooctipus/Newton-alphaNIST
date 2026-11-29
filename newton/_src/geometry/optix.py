@@ -35,7 +35,7 @@ class UnsupportedError(RuntimeError):
 class OptixShapes:
     """OptiX instance acceleration over a model's shapes, with one cell per world.
 
-    Each world's shapes are packed into a cube of half-width :attr:`extent`, spaced ``3.5 * extent``
+    Each world's shapes are centered and packed into a cube of half-width :attr:`extent`, spaced ``3.5 * extent``
     apart, and rays are clipped to their world's cube. The cell grid, world count and extent are fixed
     when the shapes are built, so kernels compile them in. Planes are intersected analytically, filtered
     by the ray's world.
@@ -73,6 +73,8 @@ class OptixShapes:
     """Half-width of each world's cell [m]."""
     world_count: int
     """Number of worlds; the global world uses the cell after them."""
+    world_centers: wp.array[wp.vec3]
+    """Fixed world-space centers subtracted before cell packing, shape ``[world_count + 1]``."""
     has_global_instances: bool
     """Whether the global world's cell holds any instances."""
     out_of_cell: wp.array[wp.int32]
@@ -128,6 +130,7 @@ def compute_optix_shape_instances(
     grid: wp.int32,
     extent: wp.float32,
     world_count: wp.int32,
+    world_centers: wp.array[wp.vec3],
     instance_shapes: wp.array[wp.int32],
     shape_world: wp.array[wp.int32],
     current_shape_types: wp.array[wp.int32],
@@ -154,7 +157,7 @@ def compute_optix_shape_instances(
     world = wp.where(shape_world[si] < 0, world_count, shape_world[si])
     transform = shape_transforms[si]
     rotation = wp.quat_to_matrix(wp.transform_get_rotation(transform))
-    center = wp.transform_get_translation(transform)
+    center = wp.transform_get_translation(transform) - world_centers[world]
     half = primitive_half_extents(kind, size)
     handle = shape_traversables[si]
     if shape_variant_shape.shape[0] > 0:
@@ -242,6 +245,7 @@ def compute_optix_shape_instances_launch(model: Model, shapes: OptixShapes) -> N
             shapes.grid,
             shapes.extent,
             shapes.world_count,
+            shapes.world_centers,
             shapes.instance_shapes,
             model.shape_world,
             model.shape_type,
@@ -329,6 +333,7 @@ def intersect_rays(
         inputs=[
             shapes.id,
             shapes.world_planes,
+            shapes.world_centers,
             shapes.shape_world_transforms,
             shapes.shape_types,
             model.shape_scale,
@@ -366,6 +371,7 @@ def _create_ray_pipeline(shapes, enable_global_world, write_dist, write_shape_id
     def intersect(
         handle: wp.uint64,
         world_planes: wp.array2d[wp.int32],
+        world_centers: wp.array[wp.vec3],
         shape_transforms: wp.array[wp.transform],
         shape_types: wp.array[wp.int32],
         shape_sizes: wp.array[wp.vec3],
@@ -406,9 +412,10 @@ def _create_ray_pipeline(shapes, enable_global_world, write_dist, write_shape_id
         # Match the camera's unrolled local/global traversal (OptiX 0.3.0).
         for i in range(wp.static(2 if enable_global_world and shapes.has_global_instances else 1)):
             world = wp.where(i == 1 or ray_worlds[tid] < 0, wp.static(world_count), ray_worlds[tid])
-            interval = ray_interval(origin, direction, wp.static(extent), distance)
+            centered_origin = origin - world_centers[world]
+            interval = ray_interval(centered_origin, direction, wp.static(extent), distance)
             if wp.static(shapes.has_instances) and interval[1] >= interval[0]:
-                packed_origin = origin + world_offset(world, wp.static(grid), wp.static(extent))
+                packed_origin = centered_origin + world_offset(world, wp.static(grid), wp.static(extent))
                 query = wo.accel_query_ray(handle, packed_origin, direction, interval[1], interval[0])
                 if query.result and query.t < distance:
                     shape = int(query.instance_id)
