@@ -17,6 +17,7 @@ import warp as wp
 import warp_optix as wo
 
 from . import raycast
+from .flags import ShapeFlags
 from .types import GeoType
 
 if TYPE_CHECKING:
@@ -54,6 +55,10 @@ class OptixShapes:
     """Bounding sphere radius of each shape about its origin [m], shape ``[shape_count]``."""
     shape_traversables: wp.array[wp.uint64]
     """Acceleration structure instanced by each shape, shape ``[shape_count]``."""
+    variant_traversables: wp.array[wp.uint64]
+    """Acceleration structure for each variant source, shared by all worlds."""
+    shape_flags_mask: int
+    """Shape flags selected when building these instances."""
     instance_shapes: wp.array[wp.int32]
     """Shape index of each instance."""
     instances: wp.array[wo.Instance]
@@ -125,32 +130,53 @@ def compute_optix_shape_instances(
     world_count: wp.int32,
     instance_shapes: wp.array[wp.int32],
     shape_world: wp.array[wp.int32],
+    current_shape_types: wp.array[wp.int32],
     shape_types: wp.array[wp.int32],
+    shape_flags: wp.array[wp.int32],
+    shape_flags_mask: wp.int32,
+    shape_opacity: wp.array[wp.float32],
+    shape_variant_shape: wp.array[wp.int32],
     shape_sizes: wp.array[wp.vec3],
     shape_radii: wp.array[wp.float32],
     shape_transforms: wp.array[wp.transformf],
     shape_traversables: wp.array[wp.uint64],
+    variant_traversables: wp.array[wp.uint64],
     out_instances: wp.array[wo.Instance],
     out_of_cell: wp.array[wp.int32],
 ):
     i = wp.tid()
     si = instance_shapes[i]
-    kind = shape_types[si]
+    kind = current_shape_types[si]
+    if kind == GeoType.CONVEX_MESH or kind == GeoType.HFIELD:
+        kind = GeoType.MESH
+    shape_types[si] = kind
     size = shape_sizes[si]
     world = wp.where(shape_world[si] < 0, world_count, shape_world[si])
     transform = shape_transforms[si]
     rotation = wp.quat_to_matrix(wp.transform_get_rotation(transform))
     center = wp.transform_get_translation(transform)
     half = primitive_half_extents(kind, size)
+    handle = shape_traversables[si]
+    if shape_variant_shape.shape[0] > 0:
+        variant = shape_variant_shape[si]
+        if variant >= 0:
+            handle = variant_traversables[variant]
+    flags = shape_flags[si]
+    if shape_opacity.shape[0] > 0 and shape_opacity[si] <= 0.0:
+        flags = flags & ~wp.static(int(ShapeFlags.VISIBLE))
     mask = int(255)
-    if wp.max(wp.abs(center)) + shape_radii[si] > extent:
+    if not bool(flags & shape_flags_mask):
+        mask = 0
+    if mask != 0 and wp.max(wp.abs(center)) + shape_radii[si] > extent:
         # Hide shapes that left their cell rather than let them reach another world's.
         mask = 0
         out_of_cell[0] = 1
+    if mask == 0:
+        half = wp.vec3(1.0)
     out_instances[i] = wo.make_instance(
         rotation @ wp.diag(half),
         center + world_offset(world, grid, extent),
-        shape_traversables[si],
+        handle,
         wp.uint32(si),
         wp.uint32(wp.where(kind == GeoType.MESH, 0, 1)),
         wp.uint32(mask),
@@ -168,20 +194,26 @@ def check_supported(model: Model) -> None:
         raise UnsupportedError(f"OptiX is not supported on {model.device}: {exc}") from exc
     if model.shape_count >= 1 << 24:
         raise UnsupportedError("OptiX shape instance IDs must fit in 24 bits")
-    if model._variant_shape_source:
-        raise UnsupportedError("The OptiX backend does not support shape variants")
     if model.shape_count and np.any(model.shape_type.numpy() == GeoType.GAUSSIAN):
         raise UnsupportedError("The OptiX backend does not support Gaussian shapes")
 
 
 def build_shape_geometry(
     model: Model, shapes: np.ndarray, shape_types: np.ndarray
-) -> tuple[list[wo.Accel], wp.array[wp.uint64]]:
+) -> tuple[list[wo.Accel], wp.array[wp.uint64], wp.array[wp.uint64]]:
     """Build the triangle structures of the meshes used by ``shapes`` and the primitives' unit cube."""
     sources = model.shape_source_ptr.numpy()
     geometry = []
     mesh_ids = {}
     used_meshes = set(sources[shapes[shape_types[shapes] == GeoType.MESH]].tolist())
+    variant_sources = np.empty(0, dtype=np.uint64)
+    variant_meshes = np.empty(0, dtype=bool)
+    if model._has_variant_rows:
+        variant_sources = model._variant_shape_geometry["shape_source_ptr"].numpy()
+        variant_meshes = np.isin(
+            model._variant_shape_geometry["shape_type"].numpy(), (GeoType.MESH, GeoType.CONVEX_MESH, GeoType.HFIELD)
+        )
+        used_meshes.update(variant_sources[variant_meshes].tolist())
     for mesh in [*model._mesh_keep_alive, *model.heightfield_meshes]:
         if mesh.id in used_meshes and mesh.id not in mesh_ids:
             geometry.append(wo.Accel([wo.triangles(mesh.points, mesh.indices)], compact=True))
@@ -191,7 +223,14 @@ def build_shape_geometry(
     traversables = np.zeros(model.shape_count, dtype=np.uint64)
     for si in shapes:
         traversables[si] = mesh_ids[int(sources[si])] if shape_types[si] == GeoType.MESH else geometry[-1].id
-    return geometry, wp.array(traversables, dtype=wp.uint64, device=model.device)
+    variant_traversables = np.full(len(variant_sources), geometry[-1].id, dtype=np.uint64)
+    for variant in np.flatnonzero(variant_meshes):
+        variant_traversables[variant] = mesh_ids[int(variant_sources[variant])]
+    return (
+        geometry,
+        wp.array(traversables, dtype=wp.uint64, device=model.device),
+        wp.array(variant_traversables, dtype=wp.uint64, device=model.device),
+    )
 
 
 def compute_optix_shape_instances_launch(model: Model, shapes: OptixShapes) -> None:
@@ -205,11 +244,19 @@ def compute_optix_shape_instances_launch(model: Model, shapes: OptixShapes) -> N
             shapes.world_count,
             shapes.instance_shapes,
             model.shape_world,
+            model.shape_type,
             shapes.shape_types,
+            model.shape_flags,
+            shapes.shape_flags_mask,
+            model.shape_opacity if model.shape_opacity is not None else wp.empty(0, dtype=float, device=model.device),
+            model._shape_variant_shape
+            if model._shape_variant_shape is not None
+            else wp.empty(0, dtype=wp.int32, device=model.device),
             model.shape_scale,
             shapes.shape_radii,
             shapes.shape_world_transforms,
             shapes.shape_traversables,
+            shapes.variant_traversables,
             shapes.instances,
             shapes.out_of_cell,
         ],

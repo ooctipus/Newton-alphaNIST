@@ -823,6 +823,82 @@ class TestSensorCamera(unittest.TestCase):
         np.testing.assert_allclose(normals[0][height // 2, width // 2], (0.0, 0.0, 1.0), atol=1e-3)
         np.testing.assert_allclose(normals[0], normals[1], atol=1e-3)
 
+    def test_body_variants_update_depth_and_rays(self, device: str = "cpu", backend: str = "warp") -> None:
+        """Trace each world's current mesh, primitive, empty, or transparent variant after graph replay."""
+        variants = []
+        for kind in ("small", "large", "spheres", "empty", "transparent", "offset"):
+            variant = newton.ModelBuilder()
+            body = variant.add_body()
+            if kind in ("small", "large", "transparent", "offset"):
+                mesh = newton.Mesh.create_box(0.5 if kind == "large" else 0.25)
+                if kind == "offset":
+                    mesh = newton.Mesh(mesh.vertices + np.array([0.0, 0.0, -6.0]), mesh.indices)
+                variant.add_shape_mesh(
+                    body,
+                    mesh=mesh,
+                    opacity=0.0 if kind == "transparent" else 1.0,
+                )
+            elif kind == "spheres":
+                for x in (-0.3, 0.3):
+                    variant.add_shape_sphere(body, xform=wp.transform((x, 0.0, 0.0), wp.quat_identity()), radius=0.2)
+            variants.append(variant)
+        template = newton.ModelBuilder()
+        body = template.add_body(xform=wp.transform((0.0, 0.0, -2.0), wp.quat_identity()))
+        template.add_body_variants(body, variants, initial=3)
+        builder = newton.ModelBuilder()
+        builder.replicate(template, 2)
+        model = builder.finalize(device=device)
+        state = model.state()
+        if backend == "optix":
+            model.bvh_build_shapes(state, backend=backend)
+        camera = SensorCamera(model, backend=backend)
+        rays = np.zeros((1, 3, 1, 2, 3), dtype=np.float32)
+        rays[0, :, 0, 0, 0] = [-0.3, 0.0, 0.3]
+        rays[0, :, 0, 1, 2] = -1.0
+        camera_rays = wp.array(rays, dtype=wp.vec3, device=device)
+        transforms = self._identity_transforms(2, device)
+        depth = camera.allocate_image_depth(2, 3, 1)
+        forward_depth = camera.allocate_image_depth(2, 3, 1)
+        ray_origins = wp.array(np.tile(rays[0, :, 0, 0], (2, 1)), dtype=wp.vec3, device=device)
+        ray_directions = wp.array([(0.0, 0.0, -1.0)] * 6, dtype=wp.vec3, device=device)
+        ray_worlds = wp.array([0, 0, 0, 1, 1, 1], dtype=wp.int32, device=device)
+        distance = wp.empty(6, dtype=wp.float32, device=device)
+        choices = wp.array([4, 4], dtype=wp.int32, device=device)
+        model.select_body_variants(choices)
+        graph = None
+        if model.device.is_cuda:
+            with wp.ScopedCapture(device=device) as capture:
+                model.select_body_variants(choices)
+            graph = capture.graph
+        expected_depth = np.array(
+            [[0.0, 1.75, 0.0], [1.5, 1.5, 1.5], [1.8, 0.0, 1.8], [0.0] * 3, [0.0] * 3, [0.0, 7.75, 0.0]]
+        )
+        for selected in ([4, 4], [0, 1], [1, 0], [2, 0], [3, 2], [4, 3], [5, 0], [0, 1]):
+            with self.subTest(selected=selected):
+                choices.assign(selected)
+                if graph is None:
+                    model.select_body_variants(choices)
+                else:
+                    wp.capture_launch(graph)
+                model.bvh_refit_shapes(state, backend=backend)
+                camera.update(state, transforms, camera_rays, depth_image=depth, forward_depth_image=forward_depth)
+                expected = expected_depth[selected]
+                np.testing.assert_allclose(depth.numpy()[:, 0], expected, atol=1e-5)
+                np.testing.assert_allclose(forward_depth.numpy()[:, 0], expected, atol=1e-5)
+                newton.intersect_ray(
+                    model,
+                    ray_origins=ray_origins,
+                    ray_directions=ray_directions,
+                    ray_worlds=ray_worlds,
+                    out_dist=distance,
+                    backend=backend,
+                )
+                np.testing.assert_allclose(
+                    distance.numpy().reshape(2, 3), np.where(expected > 0, expected, -1), atol=1e-5
+                )
+                if backend == "optix":
+                    self.assertEqual(int(model.optix_shapes.out_of_cell.numpy()[0]), 0)
+
     def test_pixel_mask_clears_hidden_pixels_and_updates_during_capture(self) -> None:
         """Per-view masks preserve visible pixels and read live values on graph replay."""
         for device in get_test_devices():
@@ -1764,7 +1840,11 @@ def _optix_variant(test):
     return run
 
 
-for _name in ("test_fully_transparent_shape_does_not_occlude", "test_convex_hull_renders_like_its_mesh"):
+for _name in (
+    "test_fully_transparent_shape_does_not_occlude",
+    "test_convex_hull_renders_like_its_mesh",
+    "test_body_variants_update_depth_and_rays",
+):
     setattr(TestSensorCamera, f"{_name}_optix", _optix_variant(getattr(TestSensorCamera, _name)))
 
 
