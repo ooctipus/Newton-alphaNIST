@@ -953,6 +953,66 @@ class TestSensorCamera(unittest.TestCase):
                 if backend == "optix":
                     self.assertEqual(int(model.optix_shapes.out_of_cell.numpy()[0]), 0)
 
+    @requires("warp_optix")
+    @unittest.skipUnless(wp.is_cuda_available(), "requires CUDA")
+    def test_optix_translated_worlds_keep_small_mesh_edges(self) -> None:
+        """Packing distant worlds must not round rays across millimeter-scale mesh edges."""
+        template = newton.ModelBuilder()
+        body = template.add_body(xform=wp.transform((0.39123, 0.11234, 0.05123), wp.quat_identity()))
+        template.add_shape_mesh(body, mesh=newton.Mesh.create_box(0.002))
+        origins = np.array([((i % 46 - 23) * 3.0, (i // 46 - 23) * 3.0, 0.0) for i in range(2048)], dtype=np.float32)
+        builder = newton.ModelBuilder()
+        builder.replicate(template, len(origins), xforms=[wp.transform(tuple(p), wp.quat_identity()) for p in origins])
+        builder.add_ground_plane()
+        model = builder.finalize(device="cuda:0")
+        state = model.state()
+        model.bvh_build_shapes(state, backend="optix")
+        camera_poses = np.tile(_IDENTITY_XFORM, (len(origins), 1))
+        camera_poses[:, :3] = origins + np.array([0.39123, 0.11234, 0.3], dtype=np.float32)
+        transforms = wp.array(camera_poses, dtype=wp.transform, device=model.device)
+        rays = np.zeros((1, 3, 1, 2, 3), dtype=np.float32)
+        rays[0, :, 0, 0, 0] = [-0.00199, 0.0, 0.00199]
+        rays[0, :, 0, 1, 2] = -1.0
+        camera_rays = wp.array(rays, dtype=wp.vec3, device=model.device)
+        ray_origins = np.repeat(camera_poses[:, :3], 3, axis=0) + np.tile(rays[0, :, 0, 0], (len(origins), 1))
+        ray_origins = wp.array(ray_origins, dtype=wp.vec3, device=model.device)
+        ray_directions = wp.array([(0.0, 0.0, -1.0)] * len(ray_origins), dtype=wp.vec3, device=model.device)
+        ray_worlds = wp.array(np.repeat(np.arange(len(origins)), 3), dtype=wp.int32, device=model.device)
+        body_poses = state.body_q.numpy()
+        original_rays = ray_origins.numpy()
+        # Centers stay fixed while shapes and cameras move inside their original cells.
+        for offset in (0.0, 0.25):
+            moved_bodies = body_poses.copy()
+            moved_bodies[:, 0] += offset
+            state.body_q.assign(moved_bodies)
+            moved_cameras = camera_poses.copy()
+            moved_cameras[:, 0] += offset
+            transforms.assign(moved_cameras)
+            moved_rays = original_rays.copy()
+            moved_rays[:, 0] += offset
+            ray_origins.assign(moved_rays)
+            depths, distances = [], []
+            for backend in ("warp", "optix"):
+                model.bvh_refit_shapes(state, backend=backend)
+                camera = SensorCamera(model, backend=backend)
+                depth = camera.allocate_image_depth(len(origins), 3, 1)
+                camera.update(state, transforms, camera_rays, depth_image=depth)
+                depths.append(depth.numpy())
+                distance = wp.empty(len(ray_origins), dtype=wp.float32, device=model.device)
+                newton.intersect_ray(
+                    model,
+                    ray_origins=ray_origins,
+                    ray_directions=ray_directions,
+                    ray_worlds=ray_worlds,
+                    out_dist=distance,
+                    backend=backend,
+                )
+                distances.append(distance.numpy())
+            np.testing.assert_allclose(depths[0], 0.24677, atol=1e-5)
+            np.testing.assert_allclose(depths[1], depths[0], atol=5e-5)
+            np.testing.assert_allclose(distances[1], distances[0], atol=5e-5)
+            self.assertEqual(int(model.optix_shapes.out_of_cell.numpy()[0]), 0)
+
     def test_pixel_mask_clears_hidden_pixels_and_updates_during_capture(self) -> None:
         """Per-view masks preserve visible pixels and read live values on graph replay."""
         for device in get_test_devices():
