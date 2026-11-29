@@ -59,6 +59,7 @@ def create_closest_hit(config: RenderConfig, shapes: OptixShapes) -> wp.Function
         bvh_shapes_size: wp.int32,
         bvh_shapes_id: wp.uint64,
         bvh_shapes_group_roots: wp.array[wp.int32],
+        bvh_shapes_world_centers: wp.array[wp.vec3],
         world_index: wp.int32,
         shape_enabled: wp.array[wp.uint32],
         shape_types: wp.array[wp.int32],
@@ -83,9 +84,10 @@ def create_closest_hit(config: RenderConfig, shapes: OptixShapes) -> wp.Function
         # Unrolled: dynamic traversal loops miscompile with warp-optix 0.3.0.
         for i in range(wp.static(2 if config.enable_global_world and shapes.has_global_instances else 1)):
             world = wp.where(i == 1, wp.static(world_count), world_index)
-            interval = ray_interval(origin, direction, wp.static(extent), hit.distance)
+            centered_origin = origin - bvh_shapes_world_centers[world]
+            interval = ray_interval(centered_origin, direction, wp.static(extent), hit.distance)
             if wp.static(shapes.has_instances) and interval[1] >= interval[0]:
-                packed_origin = origin + world_offset(world, wp.static(grid), wp.static(extent))
+                packed_origin = centered_origin + world_offset(world, wp.static(grid), wp.static(extent))
                 flags = wp.uint32(0)
                 if wp.static(config.enable_backface_culling):
                     flags = wp.uint32(wp.static(int(wo.RayFlags.CULL_BACK_FACING_TRIANGLES)))
@@ -164,6 +166,7 @@ def create_first_hit(config: RenderConfig, shapes: OptixShapes) -> wp.Function:
         bvh_shapes_size: wp.int32,
         bvh_shapes_id: wp.uint64,
         bvh_shapes_group_roots: wp.array[wp.int32],
+        bvh_shapes_world_centers: wp.array[wp.vec3],
         world_index: wp.int32,
         shape_enabled: wp.array[wp.uint32],
         shape_types: wp.array[wp.int32],
@@ -188,9 +191,10 @@ def create_first_hit(config: RenderConfig, shapes: OptixShapes) -> wp.Function:
         # Unrolled: dynamic traversal loops miscompile with warp-optix 0.3.0.
         for i in range(wp.static(2 if config.enable_global_world and shapes.has_global_instances else 1)):
             world = wp.where(i == 1, wp.static(world_count), world_index)
-            interval = ray_interval(origin, direction, wp.static(extent), max_dist)
+            centered_origin = origin - bvh_shapes_world_centers[world]
+            interval = ray_interval(centered_origin, direction, wp.static(extent), max_dist)
             if wp.static(shapes.has_instances) and interval[1] >= interval[0]:
-                packed_origin = origin + world_offset(world, wp.static(grid), wp.static(extent))
+                packed_origin = centered_origin + world_offset(world, wp.static(grid), wp.static(extent))
                 if wo.accel_query_ray_anyhit(bvh_shapes_id, packed_origin, direction, interval[1], interval[0], 255):
                     return True
         return False
