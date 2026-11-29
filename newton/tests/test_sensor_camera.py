@@ -909,7 +909,16 @@ class TestSensorCamera(unittest.TestCase):
         origins = np.array([((i % 46 - 23) * 3.0, (i // 46 - 23) * 3.0, 0.0) for i in range(2048)], dtype=np.float32)
         builder = newton.ModelBuilder()
         builder.replicate(template, len(origins), xforms=[wp.transform(tuple(p), wp.quat_identity()) for p in origins])
-        builder.add_ground_plane()
+        # A large shared triangle floor must not enlarge every local world's cell.
+        floor = newton.Mesh(
+            [[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.5, 0.5, 0.0], [-0.5, 0.5, 0.0]], [0, 1, 2, 0, 2, 3]
+        )
+        builder.add_shape_mesh(
+            -1, mesh=floor, scale=(100.0, 100.0, 1.0), xform=wp.transform((0.0, 0.0, -0.868), wp.quat_identity())
+        )
+        builder.add_shape_mesh(
+            -1, mesh=newton.Mesh.create_box(0.002), xform=wp.transform((2.0, 0.12345, 0.21234), wp.quat_identity())
+        )
         model = builder.finalize(device="cuda:0")
         state = model.state()
         model.bvh_build_shapes(state, backend="optix")
@@ -958,6 +967,18 @@ class TestSensorCamera(unittest.TestCase):
             np.testing.assert_allclose(depths[1], depths[0], atol=5e-5)
             np.testing.assert_allclose(distances[1], distances[0], atol=5e-5)
             self.assertEqual(int(model.optix_shapes.out_of_cell.numpy()[0]), 0)
+        # A small global mesh remains visible from a local world and from the global world itself.
+        for backend in ("warp", "optix"):
+            distance = wp.empty(2, dtype=wp.float32, device=model.device)
+            newton.intersect_ray(
+                model,
+                ray_origins=wp.array([(2.0, 0.12345, 0.5)] * 2, dtype=wp.vec3, device=model.device),
+                ray_directions=wp.array([(0.0, 0.0, -1.0)] * 2, dtype=wp.vec3, device=model.device),
+                ray_worlds=wp.array([0, -1], dtype=wp.int32, device=model.device),
+                out_dist=distance,
+                backend=backend,
+            )
+            np.testing.assert_allclose(distance.numpy(), [0.28566] * 2, atol=5e-5)
 
     def test_pixel_mask_clears_hidden_pixels_and_updates_during_capture(self) -> None:
         """Per-view masks preserve visible pixels and read live values on graph replay."""

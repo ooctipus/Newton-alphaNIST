@@ -17,7 +17,7 @@ from .types import MeshData
 def create_closest_hit(config, shapes):
     from ...geometry.optix import ray_interval, wo, world_offset  # noqa: PLC0415
 
-    grid, extent, world_count = shapes.grid, shapes.extent, shapes.world_count
+    grid, extent, global_extent, world_count = shapes.grid, shapes.extent, shapes.global_extent, shapes.world_count
     planes_per_world = shapes.world_planes.shape[1]
 
     @wp.func
@@ -78,9 +78,12 @@ def create_closest_hit(config, shapes):
         for i in range(wp.static(2 if config.enable_global_world and shapes.has_global_instances else 1)):
             world = wp.where(i == 1, wp.static(world_count), world_index)
             centered_origin = origin - bvh_shapes_world_centers[world]
-            interval = ray_interval(centered_origin, direction, wp.static(extent), hit.distance)
+            cell_extent = wp.where(world == wp.static(world_count), wp.static(global_extent), wp.static(extent))
+            interval = ray_interval(centered_origin, direction, cell_extent, hit.distance)
             if wp.static(shapes.has_instances) and interval[1] >= interval[0]:
-                packed_origin = centered_origin + world_offset(world, wp.static(grid), wp.static(extent))
+                packed_origin = centered_origin + world_offset(
+                    world, wp.static(grid), wp.static(extent), wp.static(world_count), wp.static(global_extent)
+                )
                 flags = wp.uint32(0)
                 if wp.static(config.enable_backface_culling):
                     flags = wp.uint32(wp.static(int(wo.RayFlags.CULL_BACK_FACING_TRIANGLES)))
@@ -135,7 +138,7 @@ def create_closest_hit(config, shapes):
 def create_first_hit(config, shapes):
     from ...geometry.optix import ray_interval, wo, world_offset  # noqa: PLC0415
 
-    grid, extent, world_count = shapes.grid, shapes.extent, shapes.world_count
+    grid, extent, global_extent, world_count = shapes.grid, shapes.extent, shapes.global_extent, shapes.world_count
     planes_per_world = shapes.world_planes.shape[1]
 
     @wp.func
@@ -188,9 +191,12 @@ def create_first_hit(config, shapes):
         for i in range(wp.static(2 if config.enable_global_world and shapes.has_global_instances else 1)):
             world = wp.where(i == 1, wp.static(world_count), world_index)
             centered_origin = origin - bvh_shapes_world_centers[world]
-            interval = ray_interval(centered_origin, direction, wp.static(extent), max_dist)
+            cell_extent = wp.where(world == wp.static(world_count), wp.static(global_extent), wp.static(extent))
+            interval = ray_interval(centered_origin, direction, cell_extent, max_dist)
             if wp.static(shapes.has_instances) and interval[1] >= interval[0]:
-                packed_origin = centered_origin + world_offset(world, wp.static(grid), wp.static(extent))
+                packed_origin = centered_origin + world_offset(
+                    world, wp.static(grid), wp.static(extent), wp.static(world_count), wp.static(global_extent)
+                )
                 if wo.accel_query_ray_anyhit(bvh_shapes_id, packed_origin, direction, interval[1], interval[0], 255):
                     return True
         return False

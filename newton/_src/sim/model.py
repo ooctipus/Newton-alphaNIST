@@ -2285,8 +2285,9 @@ class Model:
                 :attr:`optix_shapes` (experimental).
             optix_extent: Half-width [m] of the region each world's shapes may occupy with
                 ``backend="optix"``. Defaults to twice the farthest reach of any non-plane shape
-                from its world's initial bounds' center, and at least 1 m. Larger values leave room for
-                motion but lower precision, since worlds are packed further apart in float32.
+                from its world's initial bounds' center, and at least 1 m. The global cell is sized
+                separately by default; an explicit value applies to both local and global cells.
+                Larger values leave room for motion but lower precision in float32.
 
         Raises:
             ValueError: If ``backend`` is unknown, ``bvh_constructor`` is given with ``backend="optix"``,
@@ -2605,7 +2606,8 @@ class Model:
         occupied = np.isfinite(world_lowers[:, 0])
         world_centers = np.zeros_like(world_lowers)
         world_centers[occupied] = (world_lowers[occupied] + world_uppers[occupied]) * 0.5
-        reach = (world_uppers[occupied] - world_lowers[occupied]) * 0.5
+        reach = np.zeros_like(world_lowers)
+        reach[occupied] = (world_uppers[occupied] - world_lowers[occupied]) * 0.5
         enabled = np.sort(enabled)
         plane = types[enabled] == GeoType.PLANE
         instance_shapes = enabled[~plane]
@@ -2616,8 +2618,8 @@ class Model:
         world_planes[plane_worlds, np.arange(len(plane_worlds)) - np.searchsorted(plane_worlds, plane_worlds)] = (
             world_plane_shapes
         )
-        grid = int(np.ceil((self.world_count + 1) ** (1.0 / 3.0)))
-        while grid**3 < self.world_count + 1:
+        grid = int(np.ceil(max(self.world_count, 1) ** (1.0 / 3.0)))
+        while grid**3 < self.world_count:
             grid += 1
         geometry, traversables, variant_traversables = optix.build_shape_geometry(self, enabled, types)
         shapes = optix.OptixShapes(
@@ -2635,7 +2637,8 @@ class Model:
             planes=tuple(int(si) for si in enabled[plane & (shape_world[enabled] < 0)]),
             world_planes=wp.array(world_planes, dtype=wp.int32, device=device),
             # Room for shapes to move.
-            extent=extent or max(2.0 * float(reach.max(initial=0.0)), 1.0),
+            extent=extent or max(2.0 * float(reach[: self.world_count].max(initial=0.0)), 1.0),
+            global_extent=extent or max(2.0 * float(reach[self.world_count].max()), 1.0),
             out_of_cell=wp.zeros(1, dtype=wp.int32, device=device),
             grid=grid,
             world_count=self.world_count,
