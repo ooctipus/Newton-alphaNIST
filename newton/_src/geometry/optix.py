@@ -35,10 +35,10 @@ class UnsupportedError(RuntimeError):
 class OptixShapes:
     """OptiX instance acceleration over a model's shapes, with one cell per world.
 
-    Each world's shapes are centered and packed into a cube of half-width :attr:`extent`, spaced ``3.5 * extent``
-    apart, and rays are clipped to their world's cube. The cell grid, world count and extent are fixed
-    when the shapes are built, so kernels compile them in. Planes are intersected analytically, filtered
-    by the ray's world.
+    Local worlds are centered and packed into cubes of half-width :attr:`extent`, spaced ``3.5 * extent``
+    apart. The global world's cell sits beyond this grid and uses :attr:`global_extent`, so large shared
+    geometry does not reduce local precision. Rays are clipped to their world's cube. The cell grid,
+    world count and extents are fixed at build time. Planes are intersected analytically, filtered by world.
     """
 
     id: int
@@ -70,9 +70,11 @@ class OptixShapes:
     grid: int
     """Cells per axis of the world grid."""
     extent: float
-    """Half-width of each world's cell [m]."""
+    """Half-width of each local world's cell [m]."""
+    global_extent: float
+    """Half-width of the separate global cell [m]."""
     world_count: int
-    """Number of worlds; the global world uses the cell after them."""
+    """Number of local worlds; the global world is indexed after them."""
     world_centers: wp.array[wp.vec3]
     """Fixed world-space centers subtracted before cell packing, shape ``[world_count + 1]``."""
     has_global_instances: bool
@@ -88,8 +90,11 @@ class OptixShapes:
 
 
 @wp.func
-def world_offset(world: int, grid: int, extent: float) -> wp.vec3:
+def world_offset(world: int, grid: int, extent: float, world_count: int, global_extent: float) -> wp.vec3:
     center = float(grid - 1) * 0.5
+    if world == world_count:
+        # Keep the global cell beyond every local cell, with half its extent as a gap.
+        return wp.vec3(center * 3.5 * extent + extent + 1.5 * global_extent, 0.0, 0.0)
     cell = wp.vec3(float(world % grid), float((world // grid) % grid), float(world // (grid * grid)))
     return (cell - wp.vec3(center)) * (3.5 * extent)
 
@@ -129,6 +134,7 @@ def primitive_half_extents(kind: int, size: wp.vec3) -> wp.vec3:
 def compute_optix_shape_instances(
     grid: wp.int32,
     extent: wp.float32,
+    global_extent: wp.float32,
     world_count: wp.int32,
     world_centers: wp.array[wp.vec3],
     instance_shapes: wp.array[wp.int32],
@@ -170,7 +176,8 @@ def compute_optix_shape_instances(
     mask = int(255)
     if not bool(flags & shape_flags_mask):
         mask = 0
-    if mask != 0 and wp.max(wp.abs(center)) + shape_radii[si] > extent:
+    cell_extent = wp.where(world == world_count, global_extent, extent)
+    if mask != 0 and wp.max(wp.abs(center)) + shape_radii[si] > cell_extent:
         # Hide shapes that left their cell rather than let them reach another world's.
         mask = 0
         out_of_cell[0] = 1
@@ -178,7 +185,7 @@ def compute_optix_shape_instances(
         half = wp.vec3(1.0)
     out_instances[i] = wo.make_instance(
         rotation @ wp.diag(half),
-        center + world_offset(world, grid, extent),
+        center + world_offset(world, grid, extent, world_count, global_extent),
         handle,
         wp.uint32(si),
         wp.uint32(wp.where(kind == GeoType.MESH or kind == GeoType.BOX, 0, 1)),
@@ -262,6 +269,7 @@ def compute_optix_shape_instances_launch(model: Model, shapes: OptixShapes) -> N
         inputs=[
             shapes.grid,
             shapes.extent,
+            shapes.global_extent,
             shapes.world_count,
             shapes.world_centers,
             shapes.instance_shapes,
@@ -372,7 +380,7 @@ def _create_ray_pipeline(
     write_normal: bool,
     fast_math: bool,
 ) -> wo.Pipeline:
-    grid, extent, world_count = shapes.grid, shapes.extent, shapes.world_count
+    grid, extent, global_extent, world_count = shapes.grid, shapes.extent, shapes.global_extent, shapes.world_count
 
     @wp.func
     def nearest_plane(
@@ -438,9 +446,12 @@ def _create_ray_pipeline(
         for i in range(wp.static(2 if enable_global_world and shapes.has_global_instances else 1)):
             world = wp.where(i == 1 or ray_worlds[tid] < 0, wp.static(world_count), ray_worlds[tid])
             centered_origin = origin - world_centers[world]
-            interval = ray_interval(centered_origin, direction, wp.static(extent), distance)
+            cell_extent = wp.where(world == wp.static(world_count), wp.static(global_extent), wp.static(extent))
+            interval = ray_interval(centered_origin, direction, cell_extent, distance)
             if wp.static(shapes.has_instances) and interval[1] >= interval[0]:
-                packed_origin = centered_origin + world_offset(world, wp.static(grid), wp.static(extent))
+                packed_origin = centered_origin + world_offset(
+                    world, wp.static(grid), wp.static(extent), wp.static(world_count), wp.static(global_extent)
+                )
                 query = wo.accel_query_ray(handle, packed_origin, direction, interval[1], interval[0])
                 if query.result and query.t < distance:
                     shape = int(query.instance_id)
