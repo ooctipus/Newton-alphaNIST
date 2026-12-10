@@ -752,6 +752,10 @@ def test_intersect_ray(test: TestRaycast, device: str, backend: str = "warp"):
         np.testing.assert_array_equal(masks[np.argsort(shapes.instance_shapes.numpy())], [255, 0])
         test.assertEqual(shapes.out_of_cell.numpy()[0], 1)
 
+        # An explicit extent is measured about the world origin, even after rebuilding.
+        model.bvh_build_shapes(state, backend="optix", optix_extent=100.0)
+        test.assertEqual(model.optix_shapes.out_of_cell.numpy()[0], 1)
+
         # A larger extent leaves room for the move.
         model.bvh_build_shapes(state, backend="optix", optix_extent=200.0)
         far = wp.array([[100.0, 0.0, 2.0]], dtype=wp.vec3, device=device)
@@ -826,11 +830,12 @@ def _make_global_world_model(device: str):
 
 
 def test_intersect_ray_global_world(test: TestRaycast, device: str, backend: str = "warp"):
+    """Verify local, global, and invalid world indices."""
     model, global_box, sphere0, sphere1 = _make_global_world_model(device)
     if backend == "optix":
         model.bvh_build_shapes(model.state(), backend="optix")
 
-    # Rays fired along -y toward each world's sphere and the global box.
+    # Rays point along -Z toward each world's sphere and the global box.
     origins = wp.array(
         np.array(
             [
@@ -839,6 +844,7 @@ def test_intersect_ray_global_world(test: TestRaycast, device: str, backend: str
                 [0.0, 0.0, 5.0],  # global box, queried from world 0
                 [0.0, 0.0, 5.0],  # global box, queried from world -1
                 [0.0, 10.0, 5.0],  # world 1 sphere is invisible from world 0
+                [0.0, 0.0, 5.0],  # an invalid world must not address the global cell
             ],
             dtype=np.float32,
         ),
@@ -846,15 +852,15 @@ def test_intersect_ray_global_world(test: TestRaycast, device: str, backend: str
         device=device,
     )
     directions = wp.array(
-        np.tile(np.array([0.0, 0.0, -1.0], dtype=np.float32), (5, 1)),
+        np.tile(np.array([0.0, 0.0, -1.0], dtype=np.float32), (6, 1)),
         dtype=wp.vec3,
         device=device,
     )
-    worlds = wp.array(np.array([0, 1, 0, -1, 0], dtype=np.int32), dtype=wp.int32, device=device)
+    worlds = wp.array(np.array([0, 1, 0, -1, 0, model.world_count], dtype=np.int32), dtype=wp.int32, device=device)
 
-    out_dist = wp.empty(shape=5, dtype=float, device=device)
-    out_shape_id = wp.empty(shape=5, dtype=wp.int32, device=device)
-    out_normal = wp.empty(shape=5, dtype=wp.vec3, device=device)
+    out_dist = wp.empty(shape=6, dtype=float, device=device)
+    out_shape_id = wp.empty(shape=6, dtype=wp.int32, device=device)
+    out_normal = wp.empty(shape=6, dtype=wp.vec3, device=device)
     newton.intersect_ray(
         model,
         backend=backend,
@@ -867,10 +873,13 @@ def test_intersect_ray_global_world(test: TestRaycast, device: str, backend: str
         out_normal=out_normal,
     )
 
-    np.testing.assert_allclose(out_dist.numpy(), np.array([4.5, 4.5, 4.5, 4.5, -1.0], dtype=np.float32), atol=1e-5)
-    np.testing.assert_array_equal(
-        out_shape_id.numpy(), np.array([sphere0, sphere1, global_box, global_box, -1], dtype=np.int32)
+    np.testing.assert_allclose(
+        out_dist.numpy(), np.array([4.5, 4.5, 4.5, 4.5, -1.0, -1.0], dtype=np.float32), atol=1e-5
     )
+    np.testing.assert_array_equal(
+        out_shape_id.numpy(), np.array([sphere0, sphere1, global_box, global_box, -1, -1], dtype=np.int32)
+    )
+    np.testing.assert_array_equal(out_normal.numpy()[-1], np.zeros(3))
 
 
 def test_intersect_ray_heightfield_uses_finalize_bvh(test: TestRaycast, device: str, backend: str = "warp"):

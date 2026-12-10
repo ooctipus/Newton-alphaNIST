@@ -34,8 +34,8 @@ class UnsupportedError(RuntimeError):
 class OptixShapes:
     """OptiX instance acceleration over a model's shapes, with one cell per world.
 
-    Shapes and rays are translated into bounds-centered cells to preserve precision
-    independently of simulation-world placement. Local cells are spaced ``3.5 * extent``
+    Shapes and rays are translated into bounds-centered cells to limit precision loss
+    from packing distant worlds. Local cells are spaced ``3.5 * extent``
     apart; the global cell has independent bounds outside that grid. Cell frames stay
     fixed until a rebuild. Planes are intersected analytically in simulation coordinates.
     """
@@ -327,13 +327,23 @@ def _create_ray_pipeline(shapes, enable_global_world, write_dist, write_shape_id
         out_normal: wp.array[wp.vec3],
     ):
         tid = wp.tid()
+        ray_world = ray_worlds[tid]
+        if ray_world < -1 or ray_world >= wp.static(world_count):
+            if wp.static(write_dist):
+                out_dist[tid] = -1.0
+            if wp.static(write_shape_id):
+                out_shape_id[tid] = -1
+            if wp.static(write_normal):
+                out_normal[tid] = wp.vec3(0.0)
+            return
+
         origin = ray_origins[tid]
         direction = ray_directions[tid]
         distance = float(wp.static(raycast.MAXVAL))
         shape = int(-1)
         normal = wp.vec3(0.0)
         # Planes first: a nearer hit shortens the traversals.
-        if wp.static(enable_global_world) or ray_worlds[tid] < 0:
+        if wp.static(enable_global_world) or ray_world < 0:
             for p in range(wp.static(len(shapes.planes))):
                 distance, shape, normal = nearest_plane(
                     wp.static(shapes.planes[p]),
@@ -345,16 +355,16 @@ def _create_ray_pipeline(shapes, enable_global_world, write_dist, write_shape_id
                     shape,
                     normal,
                 )
-        if ray_worlds[tid] >= 0:
+        if ray_world >= 0:
             for p in range(wp.static(shapes.world_planes.shape[1])):
-                si = world_planes[ray_worlds[tid], p]
+                si = world_planes[ray_world, p]
                 if si >= 0:
                     distance, shape, normal = nearest_plane(
                         si, shape_transforms, shape_sizes, origin, direction, distance, shape, normal
                     )
         # Match the camera's unrolled local/global traversal (OptiX 0.3.0).
         for i in range(wp.static(2 if enable_global_world and shapes.has_global_instances else 1)):
-            world = wp.where(i == 1 or ray_worlds[tid] < 0, wp.static(world_count), ray_worlds[tid])
+            world = wp.where(i == 1 or ray_world < 0, wp.static(world_count), ray_world)
             cell = worlds[world]
             local_origin = origin - cell.center
             interval = ray_interval(local_origin, direction, cell.extent, distance)

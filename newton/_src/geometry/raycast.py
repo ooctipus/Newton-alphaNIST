@@ -970,7 +970,7 @@ def intersect_ray(
         ray_directions: Ray directions in world space, shape [ray_count, 3].
             Values must be normalized and nonzero.
         ray_worlds: Per-ray world index, shape [ray_count]. Use ``-1`` for the
-            global world.
+            global world. Out-of-range indices produce a miss.
         enable_global_world: Whether to enable global world raycasting.
         out_dist: Optional output hit distances [m], shape [ray_count]. ``-1`` on miss.
         out_shape_id: Optional output hit shape indices, shape [ray_count]. ``-1`` on miss.
@@ -1047,6 +1047,16 @@ def intersect_ray(
         out_normal: wp.array[wp.vec3],
     ):
         rayid = wp.tid()
+        world = ray_world[rayid]
+        world_count = bvh_shapes_group_roots.shape[0] - 1
+        if world < -1 or world >= world_count:
+            if wp.static(write_dist):
+                out_dist[rayid] = -1.0
+            if wp.static(write_shape_id):
+                out_shape_id[rayid] = -1
+            if wp.static(write_normal):
+                out_normal[rayid] = wp.vec3(0.0)
+            return
 
         origin = ray_origin[rayid]
         direction = ray_direction[rayid]
@@ -1057,7 +1067,7 @@ def intersect_ray(
 
         # Pass 0 queries the ray's own world; pass 1 the global world shared by all.
         for i in range(wp.static(2 if enable_global_world else 1)):
-            groupid = ray_world[rayid] if i == 0 else bvh_shapes_group_roots.shape[0] - 1
+            groupid = world if i == 0 and world >= 0 else world_count
 
             bvh_root = bvh_shapes_group_roots[groupid]
             if bvh_root < 0:
