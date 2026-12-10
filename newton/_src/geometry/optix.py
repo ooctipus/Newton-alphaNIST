@@ -17,6 +17,7 @@ import warp as wp
 import warp_optix as wo
 
 from . import raycast
+from .flags import ShapeFlags
 from .types import GeoType
 
 if TYPE_CHECKING:
@@ -34,10 +35,10 @@ class UnsupportedError(RuntimeError):
 class OptixShapes:
     """OptiX instance acceleration over a model's shapes, with one cell per world.
 
-    Each world's shapes are packed into a cube of half-width :attr:`extent`, spaced ``3.5 * extent``
-    apart, and rays are clipped to their world's cube. The cell grid, world count and extent are fixed
-    when the shapes are built, so kernels compile them in. Planes are intersected analytically, filtered
-    by the ray's world.
+    Local worlds are centered and packed into cubes of half-width :attr:`extent`, spaced ``3.5 * extent``
+    apart. The global world's cell sits beyond this grid and uses :attr:`global_extent`, so large shared
+    geometry does not reduce local precision. Rays are clipped to their world's cube. The cell grid,
+    world count and extents are fixed at build time. Planes are intersected analytically, filtered by world.
     """
 
     id: int
@@ -54,6 +55,12 @@ class OptixShapes:
     """Bounding sphere radius of each shape about its origin [m], shape ``[shape_count]``."""
     shape_traversables: wp.array[wp.uint64]
     """Acceleration structure instanced by each shape, shape ``[shape_count]``."""
+    variant_traversables: wp.array[wp.uint64]
+    """Acceleration structure for each variant source, shared by all worlds."""
+    variant_radii: wp.array[wp.float32]
+    """Bounding sphere radius of each variant option about its shape origin [m]."""
+    shape_flags_mask: int
+    """Shape flags selected when building these instances."""
     instance_shapes: wp.array[wp.int32]
     """Shape index of each instance."""
     instances: wp.array[wo.Instance]
@@ -65,9 +72,13 @@ class OptixShapes:
     grid: int
     """Cells per axis of the world grid."""
     extent: float
-    """Half-width of each world's cell [m]."""
+    """Half-width of each local world's cell [m]."""
+    global_extent: float
+    """Half-width of the separate global cell [m]."""
     world_count: int
-    """Number of worlds; the global world uses the cell after them."""
+    """Number of local worlds; the global world is indexed after them."""
+    world_centers: wp.array[wp.vec3]
+    """Fixed world-space centers subtracted before cell packing, shape ``[world_count + 1]``."""
     has_global_instances: bool
     """Whether the global world's cell holds any instances."""
     out_of_cell: wp.array[wp.int32]
@@ -81,8 +92,11 @@ class OptixShapes:
 
 
 @wp.func
-def world_offset(world: int, grid: int, extent: float) -> wp.vec3:
+def world_offset(world: int, grid: int, extent: float, world_count: int, global_extent: float) -> wp.vec3:
     center = float(grid - 1) * 0.5
+    if world == world_count:
+        # Keep the global cell beyond every local cell, with half its extent as a gap.
+        return wp.vec3(center * 3.5 * extent + extent + 1.5 * global_extent, 0.0, 0.0)
     cell = wp.vec3(float(world % grid), float((world // grid) % grid), float(world // (grid * grid)))
     return (cell - wp.vec3(center)) * (3.5 * extent)
 
@@ -122,35 +136,66 @@ def primitive_half_extents(kind: int, size: wp.vec3) -> wp.vec3:
 def compute_optix_shape_instances(
     grid: wp.int32,
     extent: wp.float32,
+    global_extent: wp.float32,
     world_count: wp.int32,
+    world_centers: wp.array[wp.vec3],
     instance_shapes: wp.array[wp.int32],
     shape_world: wp.array[wp.int32],
+    current_shape_types: wp.array[wp.int32],
     shape_types: wp.array[wp.int32],
+    shape_flags: wp.array[wp.int32],
+    shape_flags_mask: wp.int32,
+    shape_opacity: wp.array[wp.float32],
+    shape_variant_shape: wp.array[wp.int32],
+    shape_variant_row: wp.array[wp.bool],
     shape_sizes: wp.array[wp.vec3],
     shape_radii: wp.array[wp.float32],
     shape_transforms: wp.array[wp.transformf],
     shape_traversables: wp.array[wp.uint64],
+    variant_traversables: wp.array[wp.uint64],
+    variant_radii: wp.array[wp.float32],
     out_instances: wp.array[wo.Instance],
     out_of_cell: wp.array[wp.int32],
 ):
     i = wp.tid()
     si = instance_shapes[i]
-    kind = shape_types[si]
+    kind = current_shape_types[si]
+    if kind == GeoType.CONVEX_MESH or kind == GeoType.HFIELD:
+        kind = GeoType.MESH
+    shape_types[si] = kind
     size = shape_sizes[si]
     world = wp.where(shape_world[si] < 0, world_count, shape_world[si])
     transform = shape_transforms[si]
     rotation = wp.quat_to_matrix(wp.transform_get_rotation(transform))
-    center = wp.transform_get_translation(transform)
+    center = wp.transform_get_translation(transform) - world_centers[world]
     half = primitive_half_extents(kind, size)
+    handle = shape_traversables[si]
+    radius = shape_radii[si]
+    has_geometry = True
+    if shape_variant_shape.shape[0] > 0:
+        variant = shape_variant_shape[si]
+        if variant >= 0:
+            handle = variant_traversables[variant]
+            radius = variant_radii[variant]
+        elif shape_variant_row[si]:
+            has_geometry = False
+    flags = shape_flags[si]
+    if shape_opacity.shape[0] > 0 and shape_opacity[si] <= 0.0:
+        flags = flags & ~wp.static(int(ShapeFlags.VISIBLE))
     mask = int(255)
-    if wp.max(wp.abs(center)) + shape_radii[si] > extent:
+    if not has_geometry or not bool(flags & shape_flags_mask):
+        mask = 0
+    cell_extent = wp.where(world == world_count, global_extent, extent)
+    if mask != 0 and wp.max(wp.abs(center)) + radius > cell_extent:
         # Hide shapes that left their cell rather than let them reach another world's.
         mask = 0
         out_of_cell[0] = 1
+    if mask == 0:
+        half = wp.vec3(1.0)
     out_instances[i] = wo.make_instance(
         rotation @ wp.diag(half),
-        center + world_offset(world, grid, extent),
-        shape_traversables[si],
+        center + world_offset(world, grid, extent, world_count, global_extent),
+        handle,
         wp.uint32(si),
         wp.uint32(wp.where(kind == GeoType.MESH or kind == GeoType.BOX, 0, 1)),
         wp.uint32(mask),
@@ -175,21 +220,25 @@ def check_supported(model: Model) -> None:
         raise UnsupportedError(f"OptiX is not supported on {model.device}: {exc}") from exc
     if model.shape_count >= 1 << 24:
         raise UnsupportedError("OptiX shape instance IDs must fit in 24 bits")
-    if model._variant_shape_source:
-        raise UnsupportedError("The OptiX backend does not support shape variants")
     if model.shape_count and np.any(model.shape_type.numpy() == GeoType.GAUSSIAN):
         raise UnsupportedError("The OptiX backend does not support Gaussian shapes")
 
 
 def build_shape_geometry(
     model: Model, shapes: np.ndarray, shape_types: np.ndarray
-) -> tuple[list[wo.Accel], wp.array[wp.uint64]]:
-    """Build the triangle structures of the meshes used by ``shapes``, a triangle cube for boxes, and the
-    other primitives' unit cube."""
+) -> tuple[list[wo.Accel], wp.array[wp.uint64], wp.array[wp.uint64]]:
+    """Build triangle structures for fixed and variant meshes, plus the box and primitive templates."""
     sources = model.shape_source_ptr.numpy()
     geometry = []
     mesh_ids = {}
     used_meshes = set(sources[shapes[shape_types[shapes] == GeoType.MESH]].tolist())
+    variant_sources = np.empty(0, dtype=np.uint64)
+    variant_meshes = np.empty(0, dtype=bool)
+    if model._has_variant_rows:
+        variant_sources = model._variant_shape_geometry["shape_source_ptr"].numpy()
+        variant_types = model._variant_shape_geometry["shape_type"].numpy()
+        variant_meshes = np.isin(variant_types, (GeoType.MESH, GeoType.CONVEX_MESH, GeoType.HFIELD))
+        used_meshes.update(variant_sources[variant_meshes].tolist())
     for mesh in [*model._mesh_keep_alive, *model.heightfield_meshes]:
         if mesh.id in used_meshes and mesh.id not in mesh_ids:
             geometry.append(wo.Accel([wo.triangles(mesh.points, mesh.indices)], compact=True))
@@ -209,7 +258,16 @@ def build_shape_geometry(
         traversables[si] = (
             mesh_ids[int(sources[si])] if kind == GeoType.MESH else box.id if kind == GeoType.BOX else primitive.id
         )
-    return geometry, wp.array(traversables, dtype=wp.uint64, device=model.device)
+    variant_traversables = np.full(len(variant_sources), primitive.id, dtype=np.uint64)
+    if len(variant_sources):
+        variant_traversables[variant_types == GeoType.BOX] = box.id
+        for variant in np.flatnonzero(variant_meshes):
+            variant_traversables[variant] = mesh_ids[int(variant_sources[variant])]
+    return (
+        geometry,
+        wp.array(traversables, dtype=wp.uint64, device=model.device),
+        wp.array(variant_traversables, dtype=wp.uint64, device=model.device),
+    )
 
 
 def compute_optix_shape_instances_launch(model: Model, shapes: OptixShapes) -> None:
@@ -220,14 +278,28 @@ def compute_optix_shape_instances_launch(model: Model, shapes: OptixShapes) -> N
         inputs=[
             shapes.grid,
             shapes.extent,
+            shapes.global_extent,
             shapes.world_count,
+            shapes.world_centers,
             shapes.instance_shapes,
             model.shape_world,
+            model.shape_type,
             shapes.shape_types,
+            model.shape_flags,
+            shapes.shape_flags_mask,
+            model.shape_opacity if model.shape_opacity is not None else wp.empty(0, dtype=float, device=model.device),
+            model._shape_variant_shape
+            if model._shape_variant_shape is not None
+            else wp.empty(0, dtype=wp.int32, device=model.device),
+            model._shape_variant_row
+            if model._shape_variant_row is not None
+            else wp.empty(0, dtype=wp.bool, device=model.device),
             model.shape_scale,
             shapes.shape_radii,
             shapes.shape_world_transforms,
             shapes.shape_traversables,
+            shapes.variant_traversables,
+            shapes.variant_radii,
             shapes.instances,
             shapes.out_of_cell,
         ],
@@ -300,6 +372,7 @@ def intersect_rays(
         inputs=[
             shapes.id,
             shapes.world_planes,
+            shapes.world_centers,
             shapes.shape_world_transforms,
             shapes.shape_types,
             model.shape_scale,
@@ -320,7 +393,7 @@ def _create_ray_pipeline(
     write_normal: bool,
     fast_math: bool,
 ) -> wo.Pipeline:
-    grid, extent, world_count = shapes.grid, shapes.extent, shapes.world_count
+    grid, extent, global_extent, world_count = shapes.grid, shapes.extent, shapes.global_extent, shapes.world_count
 
     @wp.func
     def nearest_plane(
@@ -344,6 +417,7 @@ def _create_ray_pipeline(
     def intersect(
         handle: wp.uint64,
         world_planes: wp.array2d[wp.int32],
+        world_centers: wp.array[wp.vec3],
         shape_transforms: wp.array[wp.transform],
         shape_types: wp.array[wp.int32],
         shape_sizes: wp.array[wp.vec3],
@@ -356,13 +430,23 @@ def _create_ray_pipeline(
         out_normal: wp.array[wp.vec3],
     ):
         tid = wp.tid()
+        ray_world = ray_worlds[tid]
+        if ray_world < -1 or ray_world >= wp.static(world_count):
+            if wp.static(write_dist):
+                out_dist[tid] = -1.0
+            if wp.static(write_shape_id):
+                out_shape_id[tid] = -1
+            if wp.static(write_normal):
+                out_normal[tid] = wp.vec3(0.0)
+            return
+
         origin = ray_origins[tid]
         direction = ray_directions[tid]
         distance = float(wp.static(raycast.MAXVAL))
         shape = int(-1)
         normal = wp.vec3(0.0)
         # Planes first: a nearer hit shortens the traversals.
-        if wp.static(enable_global_world) or ray_worlds[tid] < 0:
+        if wp.static(enable_global_world) or ray_world < 0:
             for p in range(wp.static(len(shapes.planes))):
                 distance, shape, normal = nearest_plane(
                     wp.static(shapes.planes[p]),
@@ -374,19 +458,23 @@ def _create_ray_pipeline(
                     shape,
                     normal,
                 )
-        if ray_worlds[tid] >= 0:
+        if ray_world >= 0:
             for p in range(wp.static(shapes.world_planes.shape[1])):
-                si = world_planes[ray_worlds[tid], p]
+                si = world_planes[ray_world, p]
                 if si >= 0:
                     distance, shape, normal = nearest_plane(
                         si, shape_transforms, shape_sizes, origin, direction, distance, shape, normal
                     )
         # Match the camera's unrolled local/global traversal (OptiX 0.3.0).
         for i in range(wp.static(2 if enable_global_world and shapes.has_global_instances else 1)):
-            world = wp.where(i == 1 or ray_worlds[tid] < 0, wp.static(world_count), ray_worlds[tid])
-            interval = ray_interval(origin, direction, wp.static(extent), distance)
+            world = wp.where(i == 1 or ray_world < 0, wp.static(world_count), ray_world)
+            centered_origin = origin - world_centers[world]
+            cell_extent = wp.where(world == wp.static(world_count), wp.static(global_extent), wp.static(extent))
+            interval = ray_interval(centered_origin, direction, cell_extent, distance)
             if wp.static(shapes.has_instances) and interval[1] >= interval[0]:
-                packed_origin = origin + world_offset(world, wp.static(grid), wp.static(extent))
+                packed_origin = centered_origin + world_offset(
+                    world, wp.static(grid), wp.static(extent), wp.static(world_count), wp.static(global_extent)
+                )
                 query = wo.accel_query_ray(handle, packed_origin, direction, interval[1], interval[0])
                 if query.result and query.t < distance:
                     shape = int(query.instance_id)
