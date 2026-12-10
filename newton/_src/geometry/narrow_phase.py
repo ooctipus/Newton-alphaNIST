@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import operator
 from functools import lru_cache, wraps
 from typing import Any
 
@@ -2673,6 +2674,16 @@ def _with_counter_reset(launch):
     return launch_with_reset
 
 
+def _validate_mesh_mesh_block_waves(waves: int) -> int:
+    try:
+        count = operator.index(waves)
+    except TypeError as exc:
+        raise TypeError("mesh_mesh_block_waves must be a positive integer") from exc
+    if count < 1:
+        raise ValueError("mesh_mesh_block_waves must be a positive integer")
+    return count
+
+
 class NarrowPhase:
     """Resolve broad-phase shape pairs into simulation contacts.
 
@@ -2816,8 +2827,7 @@ class NarrowPhase:
         """
         self.max_candidate_pairs = max_candidate_pairs
         self.max_triangle_pairs = max_triangle_pairs
-        if mesh_mesh_block_waves < 1:
-            raise ValueError("mesh_mesh_block_waves must be positive")
+        mesh_mesh_block_waves = _validate_mesh_mesh_block_waves(mesh_mesh_block_waves)
         if max_mesh_mesh_pairs is not None and max_mesh_mesh_pairs < 0:
             raise ValueError("max_mesh_mesh_pairs must be non-negative or None")
         if max_mesh_plane_pairs is not None and max_mesh_plane_pairs < 0:

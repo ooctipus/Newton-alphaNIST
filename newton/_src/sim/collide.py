@@ -36,7 +36,7 @@ from ..geometry.contact_reduction_global import CONTACT_ID_BITS, MAX_GROUP_ID
 from ..geometry.contact_sort import ContactSorter
 from ..geometry.flags import MeshProperties, ShapeFlags
 from ..geometry.kernels import create_soft_contacts
-from ..geometry.narrow_phase import NarrowPhase, _PipelineNarrowPhase
+from ..geometry.narrow_phase import NarrowPhase, _PipelineNarrowPhase, _validate_mesh_mesh_block_waves
 from ..geometry.sdf_hydroelastic import HydroelasticSDF
 from ..geometry.sdf_planar_recovery import (
     MeshRecoveryData,
@@ -1932,8 +1932,9 @@ class CollisionPipeline:
         Args:
             model: The simulation model.
             reduce_contacts: Whether to reduce contacts for mesh-mesh collisions. Defaults to True.
-            mesh_mesh_block_waves: CUDA block waves for reduced mesh-mesh contacts, relative to four blocks per SM.
-                Must be positive. Larger values can improve scheduling in heavily replicated scenes. Ignored on CPU.
+            mesh_mesh_block_waves: Positive integer CUDA block waves for reduced mesh-mesh contacts, relative
+                to four blocks per SM. Set the value on the supplied NarrowPhase for expert construction.
+                Larger values can improve scheduling in heavily replicated scenes. Ignored on CPU.
             body_pair_reduction: Reduce contacts per body pair in the narrow
                 phase. ``None`` (default) disables it. See
                 :class:`CollisionPipeline.BodyPairReductionConfig`.
@@ -2188,6 +2189,7 @@ class CollisionPipeline:
         )
         device = model.device
         using_expert_components = broad_phase_instance is not None or narrow_phase is not None
+        mesh_mesh_block_waves = _validate_mesh_mesh_block_waves(mesh_mesh_block_waves)
 
         # Resolve rigid contact capacity with explicit > model > estimated precedence.
         if rigid_contact_max is None:
@@ -2248,6 +2250,11 @@ class CollisionPipeline:
                 raise ValueError("body_pair_reduction requires the pipeline to build its own narrow phase")
             if sdf_hydroelastic_config is not None:
                 raise ValueError("sdf_hydroelastic_config cannot be used when narrow_phase is provided")
+            if mesh_mesh_block_waves != 4:
+                raise ValueError(
+                    "mesh_mesh_block_waves cannot be used when narrow_phase is provided; "
+                    "construct the NarrowPhase with that value instead"
+                )
             if contact_reduction_hashtable_size_factor != 0.25:
                 raise ValueError(
                     "contact_reduction_hashtable_size_factor cannot be used when narrow_phase is provided; "
