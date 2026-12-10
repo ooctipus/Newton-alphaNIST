@@ -1555,6 +1555,7 @@ class SensorCamera:
                 albedo_image=albedo_image,
                 hdr_color_image=hdr_color_image,
                 world_indices=world_indices,
+                pixel_mask=pixel_mask,
                 clear_data=clear_data,
                 render_config=render_config,
             )
@@ -1608,6 +1609,7 @@ class SensorCamera:
         camera_rays,
         *,
         world_indices,
+        pixel_mask,
         clear_data,
         render_config,
         **outputs,
@@ -1667,6 +1669,7 @@ class SensorCamera:
                 camera_transforms=camera_transforms,
                 camera_rays=camera_rays,
                 world_indices=world_indices,
+                pixel_mask=pixel_mask,
                 view_clip=view_clip,
                 clear_data=clear_data if clear_data is not None else self.default_clear_data,
                 config=render_config if render_config is not None else self.default_render_config,

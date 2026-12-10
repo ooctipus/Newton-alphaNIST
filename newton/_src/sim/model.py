@@ -2470,6 +2470,7 @@ class Model:
             inputs=[
                 self.bvh_shape_enabled,
                 self._shape_variant_row,
+                self._shape_variant_shape,
                 self.shape_flags,
                 self._bvh_shape_flags_mask,
                 self.shape_opacity
@@ -2579,6 +2580,7 @@ class Model:
         worlds = np.where(shape_world < 0, self.world_count, shape_world)
         world_lowers = np.full((self.world_count + 1, 3), np.inf, dtype=np.float32)
         world_uppers = np.full_like(world_lowers, -np.inf)
+        variant_radii = np.empty(0, dtype=np.float32)
         if self._has_variant_rows:
             # Mesh collision radii are centered at their AABB centers; OptiX cells need radii about
             # the authored shape origins instead. Cover every option before the first selection.
@@ -2629,6 +2631,7 @@ class Model:
             shape_world_transforms=transforms,
             shape_traversables=traversables,
             variant_traversables=variant_traversables,
+            variant_radii=wp.array(variant_radii, dtype=wp.float32, device=device),
             shape_flags_mask=int(shape_flags),
             instance_shapes=wp.array(instance_shapes, dtype=wp.int32, device=device),
             instances=wp.empty(len(instance_shapes), dtype=optix.wo.Instance, device=device),

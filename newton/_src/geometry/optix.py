@@ -57,6 +57,8 @@ class OptixShapes:
     """Acceleration structure instanced by each shape, shape ``[shape_count]``."""
     variant_traversables: wp.array[wp.uint64]
     """Acceleration structure for each variant source, shared by all worlds."""
+    variant_radii: wp.array[wp.float32]
+    """Bounding sphere radius of each variant option about its shape origin [m]."""
     shape_flags_mask: int
     """Shape flags selected when building these instances."""
     instance_shapes: wp.array[wp.int32]
@@ -145,11 +147,13 @@ def compute_optix_shape_instances(
     shape_flags_mask: wp.int32,
     shape_opacity: wp.array[wp.float32],
     shape_variant_shape: wp.array[wp.int32],
+    shape_variant_row: wp.array[wp.bool],
     shape_sizes: wp.array[wp.vec3],
     shape_radii: wp.array[wp.float32],
     shape_transforms: wp.array[wp.transformf],
     shape_traversables: wp.array[wp.uint64],
     variant_traversables: wp.array[wp.uint64],
+    variant_radii: wp.array[wp.float32],
     out_instances: wp.array[wo.Instance],
     out_of_cell: wp.array[wp.int32],
 ):
@@ -166,18 +170,23 @@ def compute_optix_shape_instances(
     center = wp.transform_get_translation(transform) - world_centers[world]
     half = primitive_half_extents(kind, size)
     handle = shape_traversables[si]
+    radius = shape_radii[si]
+    has_geometry = True
     if shape_variant_shape.shape[0] > 0:
         variant = shape_variant_shape[si]
         if variant >= 0:
             handle = variant_traversables[variant]
+            radius = variant_radii[variant]
+        elif shape_variant_row[si]:
+            has_geometry = False
     flags = shape_flags[si]
     if shape_opacity.shape[0] > 0 and shape_opacity[si] <= 0.0:
         flags = flags & ~wp.static(int(ShapeFlags.VISIBLE))
     mask = int(255)
-    if not bool(flags & shape_flags_mask):
+    if not has_geometry or not bool(flags & shape_flags_mask):
         mask = 0
     cell_extent = wp.where(world == world_count, global_extent, extent)
-    if mask != 0 and wp.max(wp.abs(center)) + shape_radii[si] > cell_extent:
+    if mask != 0 and wp.max(wp.abs(center)) + radius > cell_extent:
         # Hide shapes that left their cell rather than let them reach another world's.
         mask = 0
         out_of_cell[0] = 1
@@ -282,11 +291,15 @@ def compute_optix_shape_instances_launch(model: Model, shapes: OptixShapes) -> N
             model._shape_variant_shape
             if model._shape_variant_shape is not None
             else wp.empty(0, dtype=wp.int32, device=model.device),
+            model._shape_variant_row
+            if model._shape_variant_row is not None
+            else wp.empty(0, dtype=wp.bool, device=model.device),
             model.shape_scale,
             shapes.shape_radii,
             shapes.shape_world_transforms,
             shapes.shape_traversables,
             shapes.variant_traversables,
+            shapes.variant_radii,
             shapes.instances,
             shapes.out_of_cell,
         ],
@@ -417,13 +430,23 @@ def _create_ray_pipeline(
         out_normal: wp.array[wp.vec3],
     ):
         tid = wp.tid()
+        ray_world = ray_worlds[tid]
+        if ray_world < -1 or ray_world >= wp.static(world_count):
+            if wp.static(write_dist):
+                out_dist[tid] = -1.0
+            if wp.static(write_shape_id):
+                out_shape_id[tid] = -1
+            if wp.static(write_normal):
+                out_normal[tid] = wp.vec3(0.0)
+            return
+
         origin = ray_origins[tid]
         direction = ray_directions[tid]
         distance = float(wp.static(raycast.MAXVAL))
         shape = int(-1)
         normal = wp.vec3(0.0)
         # Planes first: a nearer hit shortens the traversals.
-        if wp.static(enable_global_world) or ray_worlds[tid] < 0:
+        if wp.static(enable_global_world) or ray_world < 0:
             for p in range(wp.static(len(shapes.planes))):
                 distance, shape, normal = nearest_plane(
                     wp.static(shapes.planes[p]),
@@ -435,16 +458,16 @@ def _create_ray_pipeline(
                     shape,
                     normal,
                 )
-        if ray_worlds[tid] >= 0:
+        if ray_world >= 0:
             for p in range(wp.static(shapes.world_planes.shape[1])):
-                si = world_planes[ray_worlds[tid], p]
+                si = world_planes[ray_world, p]
                 if si >= 0:
                     distance, shape, normal = nearest_plane(
                         si, shape_transforms, shape_sizes, origin, direction, distance, shape, normal
                     )
         # Match the camera's unrolled local/global traversal (OptiX 0.3.0).
         for i in range(wp.static(2 if enable_global_world and shapes.has_global_instances else 1)):
-            world = wp.where(i == 1 or ray_worlds[tid] < 0, wp.static(world_count), ray_worlds[tid])
+            world = wp.where(i == 1 or ray_world < 0, wp.static(world_count), ray_world)
             centered_origin = origin - world_centers[world]
             cell_extent = wp.where(world == wp.static(world_count), wp.static(global_extent), wp.static(extent))
             interval = ray_interval(centered_origin, direction, cell_extent, distance)

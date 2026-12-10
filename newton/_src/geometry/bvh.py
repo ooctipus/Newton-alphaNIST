@@ -183,6 +183,7 @@ BVH_SHAPE_INACTIVE = wp.constant(wp.uint32(0xFFFFFFFF))
 def mark_inactive_bvh_shapes(
     bvh_shape_leaves: wp.array[wp.uint32],
     shape_variant_row: wp.array[wp.bool],
+    shape_variant_shape: wp.array[wp.int32],
     shape_flags: wp.array[wp.int32],
     shape_flags_mask: wp.int32,
     shape_opacity: wp.array[wp.float32],
@@ -198,7 +199,7 @@ def mark_inactive_bvh_shapes(
         flags = shape_flags[s]
         if shape_opacity.shape[0] > 0 and shape_opacity[s] <= 0.0:
             flags = flags & ~_SHAPE_FLAG_VISIBLE
-        active = (flags & shape_flags_mask) != 0
+        active = shape_variant_shape[s] >= 0 and (flags & shape_flags_mask) != 0
     out_shape_enabled[tid] = wp.where(active, shape, BVH_SHAPE_INACTIVE)
 
 
