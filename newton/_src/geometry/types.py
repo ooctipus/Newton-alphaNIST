@@ -69,6 +69,15 @@ def _normalize_texture_input(texture: str | os.PathLike[str] | np.ndarray | None
     return np.ascontiguousarray(np.asarray(texture))
 
 
+@wp.struct
+class _OptixWorld:
+    """Coordinate frame and bounds of one packed OptiX world."""
+
+    center: wp.vec3
+    offset: wp.vec3
+    extent: float
+
+
 class GeoType(enum.IntEnum):
     """
     Enumeration of geometric shape types supported in Newton.

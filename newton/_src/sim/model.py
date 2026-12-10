@@ -2270,7 +2270,8 @@ class Model:
         With ``backend="optix"``, builds :attr:`optix_shapes` instead, which ``backend="optix"``
         cameras and raycasts trace. It is independent of the shape BVH and is not built by
         :meth:`ModelBuilder.finalize`. Each world's shapes must stay within the cube of half-width
-        ``optix_extent`` about the origin; a refit hides shapes that leave it and sets
+        ``optix_extent`` about the origin when explicitly supplied, or about its initial bounds
+        center otherwise; a refit hides shapes that leave it and sets
         ``optix_shapes.out_of_cell`` on the device. Building is several times slower than the
         Warp BVH build and refitting is somewhat slower, so build once and refit each frame.
 
@@ -2284,8 +2285,10 @@ class Model:
             backend: ``"warp"`` builds :attr:`bvh_shapes`; ``"optix"`` builds
                 :attr:`optix_shapes` (experimental).
             optix_extent: Half-width [m] of the region each world's shapes may occupy with
-                ``backend="optix"``. Defaults to twice the farthest reach of any non-plane shape
-                from the origin at build time, and at least 1 m. Larger values leave room for
+                ``backend="optix"``. An explicit value keeps cells centered at the origin.
+                By default, cells center on each world's initial non-plane bounds and use twice
+                the maximum reach from those centers, at least 1 m. The global cell is sized
+                independently. Larger values leave room for
                 motion but lower precision, since worlds are packed further apart in float32.
 
         Raises:
@@ -2526,7 +2529,7 @@ class Model:
                 device=device,
             )
 
-        # World-space bounds size the cell that holds each world.
+        # Bounds size the cell that holds each world.
         local_bounds = wp.empty((shape_count, 2), dtype=wp.vec3f, device=device)
         wp.launch_tiled(
             kernel=compute_shape_local_bounds,
@@ -2564,14 +2567,26 @@ class Model:
         # Bounding spheres about the shape origins.
         origins = transforms.numpy()[enabled, :3]
         radii = np.zeros(shape_count, dtype=np.float32)
-        radii[enabled] = np.linalg.norm(
-            np.maximum(np.abs(lowers.numpy() - origins), np.abs(uppers.numpy() - origins)), axis=1
-        )
+        lower, upper = lowers.numpy(), uppers.numpy()
+        radii[enabled] = np.linalg.norm(np.maximum(np.abs(lower - origins), np.abs(upper - origins)), axis=1)
         # Planes are intersected analytically, outside the cells.
         bounded = types[enabled] != GeoType.PLANE
-        reach = np.abs(origins).max(axis=1, initial=0.0) + radii[enabled]
-        enabled = np.sort(enabled)
         shape_world = self.shape_world.numpy() if shape_count else np.empty(0, dtype=np.int32)
+        world_ids = np.where(shape_world[enabled] < 0, self.world_count, shape_world[enabled])
+        world_lower = np.full((self.world_count + 1, 3), np.inf, dtype=np.float32)
+        world_upper = np.full_like(world_lower, -np.inf)
+        np.minimum.at(world_lower, world_ids[bounded], lower[bounded])
+        np.maximum.at(world_upper, world_ids[bounded], upper[bounded])
+        centers = np.zeros_like(world_lower)
+        occupied = np.isfinite(world_lower).all(axis=1)
+        if extent is None:
+            centers[occupied] = (world_lower[occupied] + world_upper[occupied]) * 0.5
+        reach = np.abs(origins - centers[world_ids]).max(axis=1, initial=0.0) + radii[enabled]
+        world_reach = np.zeros(self.world_count + 1, dtype=np.float32)
+        np.maximum.at(world_reach, world_ids[bounded], reach[bounded])
+        cell_extent = extent or max(2.0 * float(world_reach[: self.world_count].max(initial=0.0)), 1.0)
+        global_extent = extent or max(2.0 * float(world_reach[self.world_count]), 1.0)
+        enabled = np.sort(enabled)
         plane = types[enabled] == GeoType.PLANE
         instance_shapes = enabled[~plane]
         world_plane_shapes = enabled[plane & (shape_world[enabled] >= 0)]
@@ -2584,6 +2599,15 @@ class Model:
         grid = int(np.ceil((self.world_count + 1) ** (1.0 / 3.0)))
         while grid**3 < self.world_count + 1:
             grid += 1
+        worlds = np.zeros(self.world_count + 1, dtype=optix._OptixWorld.numpy_dtype())
+        worlds["center"] = centers
+        worlds["extent"] = cell_extent
+        cells = np.arange(self.world_count + 1)
+        coordinates = np.stack((cells % grid, cells // grid % grid, cells // grid**2), axis=1)
+        worlds["offset"] = (coordinates - (grid - 1) * 0.5) * (3.5 * cell_extent)
+        # A large shared floor must not spread the small local worlds apart.
+        worlds["extent"][-1] = global_extent
+        worlds["offset"][-1] = ((grid + 1) * 1.75 * cell_extent + global_extent, 0.0, 0.0)
         geometry, traversables = optix.build_shape_geometry(self, enabled, types)
         shapes = optix.OptixShapes(
             id=0,
@@ -2597,8 +2621,8 @@ class Model:
             shape_radii=wp.array(radii, dtype=wp.float32, device=device),
             planes=tuple(int(si) for si in enabled[plane & (shape_world[enabled] < 0)]),
             world_planes=wp.array(world_planes, dtype=wp.int32, device=device),
-            # Room for shapes to move.
-            extent=extent or max(2.0 * float(reach[bounded].max(initial=0.0)), 1.0),
+            worlds=wp.array(worlds, dtype=optix._OptixWorld, device=device),
+            extent=cell_extent,
             out_of_cell=wp.zeros(1, dtype=wp.int32, device=device),
             grid=grid,
             world_count=self.world_count,
