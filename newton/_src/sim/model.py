@@ -2267,10 +2267,10 @@ class Model:
         With ``backend="optix"``, builds :attr:`optix_shapes` instead, which ``backend="optix"``
         cameras and raycasts trace. It is independent of the shape BVH and is not built by
         :meth:`ModelBuilder.finalize`. Each world's shapes must stay within the cube of half-width
-        ``optix_extent`` about its initial bounds' center. A refit hides shapes that leave it and sets
-        ``optix_shapes.out_of_cell`` on the device. Changing shape scales requires a rebuild. Building
-        is several times slower than the Warp BVH build and refitting is somewhat slower,
-        so build once and refit each frame.
+        ``optix_extent`` about its initial bounds' center for automatic sizing, or about the origin
+        when an explicit extent is supplied. A refit hides shapes that leave the cell and sets
+        ``optix_shapes.out_of_cell`` on the device. Changing shape scales requires a rebuild.
+        Building and refitting are slower than with the Warp BVH, so build once and refit each frame.
 
         Args:
             state: Current simulation state with body transforms.
@@ -2603,9 +2603,10 @@ class Model:
         np.maximum.at(world_uppers, worlds[enabled[bounded]], origins[bounded] + reach)
         occupied = np.isfinite(world_lowers[:, 0])
         world_centers = np.zeros_like(world_lowers)
-        world_centers[occupied] = (world_lowers[occupied] + world_uppers[occupied]) * 0.5
         reach = np.zeros_like(world_lowers)
-        reach[occupied] = (world_uppers[occupied] - world_lowers[occupied]) * 0.5
+        if extent is None:
+            world_centers[occupied] = (world_lowers[occupied] + world_uppers[occupied]) * 0.5
+            reach[occupied] = (world_uppers[occupied] - world_lowers[occupied]) * 0.5
         enabled = np.sort(enabled)
         plane = types[enabled] == GeoType.PLANE
         instance_shapes = enabled[~plane]
