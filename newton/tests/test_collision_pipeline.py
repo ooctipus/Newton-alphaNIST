@@ -336,10 +336,16 @@ def test_expert_narrow_phase_default_voxel_resolution(test, device):
 
 
 def test_expert_narrow_phase_preserves_voxel_resolution(test, device):
-    """Preserve a valid caller-supplied voxel table while generating mesh contacts."""
+    """Preserve expert configuration and reject a block-wave override."""
     model = _expert_mesh_box_model(device)
     supplied = wp.clone(model._shape_voxel_resolution)
     broad_phase, narrow_phase = _expert_collision_components(model, shape_voxel_resolution=supplied)
+    for waves in (1.5, math.nan):
+        with test.subTest(waves=waves):
+            with test.assertRaisesRegex(TypeError, "mesh_mesh_block_waves must be a positive integer"):
+                newton.CollisionPipeline(model, mesh_mesh_block_waves=waves)
+    with test.assertRaisesRegex(ValueError, "mesh_mesh_block_waves cannot be used when narrow_phase is provided"):
+        newton.CollisionPipeline(model, broad_phase=broad_phase, narrow_phase=narrow_phase, mesh_mesh_block_waves=16)
     pipeline = newton.CollisionPipeline(
         model, broad_phase=broad_phase, narrow_phase=narrow_phase, rigid_contact_max=1024
     )
@@ -832,6 +838,7 @@ def test_mesh_sdf_voxel_tolerance_preserves_inner_contact_coverage(test, device)
         deterministic=True,
         rigid_contact_max=128,
         max_triangle_pairs=128,
+        mesh_mesh_block_waves=16,
     )
     contacts = pipeline.contacts()
     pipeline.collide(model.state(), contacts)

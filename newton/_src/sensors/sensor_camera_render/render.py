@@ -507,6 +507,7 @@ def create_kernel(
         camera_rays: wp.array4d[wp.vec3f],
         camera_transforms: wp.array[wp.transformf],
         world_indices: wp.array[wp.int32],
+        pixel_mask: wp.array3d[wp.bool],
         # Shapes BVH
         bvh_shapes_size: wp.int32,
         bvh_shapes_id: wp.uint64,
@@ -602,6 +603,20 @@ def create_kernel(
                 return
         else:
             world_index = view_index
+
+        if wp.static(state.has_pixel_mask):
+            if not pixel_mask[view_index, py, px]:
+                write_clear_outputs(
+                    out_index,
+                    out_color,
+                    out_depth,
+                    out_forward_depth,
+                    out_shape_index,
+                    out_normal,
+                    out_albedo,
+                    out_hdr_color,
+                )
+                return
 
         camera_transform = camera_transforms[view_index]
         camera_forward = wp.vec3f(0.0)

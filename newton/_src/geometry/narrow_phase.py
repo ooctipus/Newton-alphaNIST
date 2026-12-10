@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import operator
 from typing import Any
 
 import warp as wp
@@ -2536,6 +2537,16 @@ def verify_narrow_phase_buffers(
             )
 
 
+def _validate_mesh_mesh_block_waves(waves: int) -> int:
+    try:
+        count = operator.index(waves)
+    except TypeError as exc:
+        raise TypeError("mesh_mesh_block_waves must be a positive integer") from exc
+    if count < 1:
+        raise ValueError("mesh_mesh_block_waves must be a positive integer")
+    return count
+
+
 class NarrowPhase:
     """Resolve broad-phase shape pairs into simulation contacts.
 
@@ -2554,6 +2565,7 @@ class NarrowPhase:
         max_mesh_mesh_pairs: int | None = None,
         max_mesh_plane_pairs: int | None = None,
         reduce_contacts: bool = True,
+        mesh_mesh_block_waves: int = 4,
         device: Devicelike | None = None,
         shape_aabb_lower: wp.array[wp.vec3] | None = None,
         shape_aabb_upper: wp.array[wp.vec3] | None = None,
@@ -2593,6 +2605,8 @@ class NarrowPhase:
             reduce_contacts: Whether to reduce contacts for mesh-mesh and mesh-plane collisions.
                 When True, uses shared memory contact reduction to select representative contacts.
                 This improves performance and stability for meshes with many vertices. Defaults to True.
+            mesh_mesh_block_waves: Positive CUDA block-wave count for reduced mesh-mesh contacts, relative to
+                four blocks per SM. Defaults to four waves. Ignored on CPU and without contact reduction.
             device: Device to allocate buffers on
             shape_aabb_lower: Optional external AABB lower bounds array (if provided, AABBs won't be computed internally)
             shape_aabb_upper: Optional external AABB upper bounds array (if provided, AABBs won't be computed internally)
@@ -2663,6 +2677,7 @@ class NarrowPhase:
         """
         self.max_candidate_pairs = max_candidate_pairs
         self.max_triangle_pairs = max_triangle_pairs
+        mesh_mesh_block_waves = _validate_mesh_mesh_block_waves(mesh_mesh_block_waves)
         if max_mesh_mesh_pairs is not None and max_mesh_mesh_pairs < 0:
             raise ValueError("max_mesh_mesh_pairs must be non-negative or None")
         if max_mesh_plane_pairs is not None and max_mesh_plane_pairs < 0:
@@ -3104,8 +3119,8 @@ class NarrowPhase:
 
         # Dynamic block allocation for mesh-mesh and mesh-plane contacts.
         # On CUDA we partition toward ~4 blocks per SM. The 128-thread mesh-mesh
-        # kernel keeps four blocks resident per SM, and launching four times
-        # that many blocks (several waves of small chunks) balances the uneven
+        # kernel keeps four blocks resident per SM, and the default four waves
+        # of small chunks balance the uneven
         # per-chunk edge work: with only two waves, scenes around 100 pairs
         # measured 25% slower because busy chunks dominated the tail. On CPU
         # there is no SM notion so we pick 64 as a modest parallelism target
@@ -3114,7 +3129,7 @@ class NarrowPhase:
         if self.reduce_contacts:
             target_blocks = device_obj.sm_count * 4 if device_obj.is_cuda else 64
             # Mesh-mesh
-            self.num_mesh_mesh_blocks = target_blocks * 4 if device_obj.is_cuda else target_blocks
+            self.num_mesh_mesh_blocks = target_blocks * mesh_mesh_block_waves if device_obj.is_cuda else target_blocks
             self.mesh_mesh_target_blocks = target_blocks
             mesh_mesh_scan_size = self.max_mesh_mesh_pairs + 1
             self.mesh_mesh_block_offsets = wp.zeros(mesh_mesh_scan_size, dtype=wp.int32, device=device)
