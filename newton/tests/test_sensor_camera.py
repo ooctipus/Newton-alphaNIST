@@ -880,7 +880,7 @@ class TestSensorCamera(unittest.TestCase):
     def test_body_variants_update_depth_and_rays(self, device: str = "cpu", backend: str = "warp") -> None:
         """Trace each world's current mesh, primitive, empty, or transparent variant after graph replay."""
         variants = []
-        for kind in ("small", "large", "spheres", "empty", "transparent", "offset"):
+        for kind in ("small", "large", "spheres", "empty", "transparent", "offset", "site"):
             variant = newton.ModelBuilder()
             body = variant.add_body()
             if kind in ("small", "large", "transparent", "offset"):
@@ -895,6 +895,8 @@ class TestSensorCamera(unittest.TestCase):
             elif kind == "spheres":
                 for x in (-0.3, 0.3):
                     variant.add_shape_sphere(body, xform=wp.transform((x, 0.0, 0.0), wp.quat_identity()), radius=0.2)
+            elif kind == "site":
+                variant.add_site(body, scale=(0.2, 0.2, 0.2))
             variants.append(variant)
         template = newton.ModelBuilder()
         body = template.add_body(xform=wp.transform((0.0, 0.0, -2.0), wp.quat_identity()))
@@ -952,6 +954,48 @@ class TestSensorCamera(unittest.TestCase):
                 )
                 if backend == "optix":
                     self.assertEqual(int(model.optix_shapes.out_of_cell.numpy()[0]), 0)
+
+        if backend == "optix":
+            with self.subTest(explicit_extent=True):
+                # Both parts start 2 m from the origin. Only the small selected variant
+                # fits in this cell, even though that row can also hold a larger mesh.
+                model.bvh_build_shapes(state, backend=backend, optix_extent=2.6)
+                newton.intersect_ray(
+                    model,
+                    ray_origins=ray_origins,
+                    ray_directions=ray_directions,
+                    ray_worlds=ray_worlds,
+                    out_dist=distance,
+                    backend=backend,
+                )
+                np.testing.assert_allclose(distance.numpy(), [-1.0, 1.75, -1.0, -1.0, -1.0, -1.0], atol=1e-5)
+
+        with self.subTest(shape_flags="SITE"):
+            choices.assign([6, 6])
+            model.select_body_variants(choices)
+            model.bvh_build_shapes(state, backend=backend, shape_flags=newton.ShapeFlags.SITE)
+            newton.intersect_ray(
+                model,
+                ray_origins=ray_origins,
+                ray_directions=ray_directions,
+                ray_worlds=ray_worlds,
+                out_dist=distance,
+                backend=backend,
+            )
+            np.testing.assert_allclose(distance.numpy(), [-1.0, 1.8, -1.0, -1.0, 1.8, -1.0], atol=1e-5)
+
+            choices.assign([3, 6])
+            model.select_body_variants(choices)
+            model.bvh_refit_shapes(state, backend=backend)
+            newton.intersect_ray(
+                model,
+                ray_origins=ray_origins,
+                ray_directions=ray_directions,
+                ray_worlds=ray_worlds,
+                out_dist=distance,
+                backend=backend,
+            )
+            np.testing.assert_allclose(distance.numpy(), [-1.0, -1.0, -1.0, -1.0, 1.8, -1.0], atol=1e-5)
 
     @requires("warp_optix")
     @unittest.skipUnless(wp.is_cuda_available(), "requires CUDA")
@@ -1310,6 +1354,14 @@ class TestSensorCamera(unittest.TestCase):
                         # Hit: depth to the quad. Miss: the clear value.
                         self.assertAlmostEqual(float(depth_np[view][center]), 2.0, delta=0.05)
                         self.assertEqual(float(depth_np[view][corner]), 0.0)
+
+                    if mode == SensorCamera.AntiAliasing.NONE:
+                        mask = np.ones((2, height, width), dtype=np.bool_)
+                        mask[0, center[0], center[1]] = False
+                        camera.update(state, depth_image=depth, pixel_mask=wp.array(mask, dtype=wp.bool, device=device))
+                        masked_depth = depth.numpy()
+                        self.assertEqual(float(masked_depth[0][center]), 0.0)
+                        self.assertAlmostEqual(float(masked_depth[1][center]), 2.0, delta=0.05)
 
     def test_bound_camera_ray_sources(self) -> None:
         """Verify projected, given and site rays, clip ranges, view tables, and that given rays are copied."""
